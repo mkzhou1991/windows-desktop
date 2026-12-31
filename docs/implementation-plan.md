@@ -188,6 +188,8 @@ Win32/系统 ──► app-platform ──► bridge.rs（Rust 状态 + Slint �
 
 每个阶段独立提交并推送到 `origin/main`；提交前执行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。
 
+**当前实现状态（2026-12-31）**：M0–M4 已完成并推送——`5294dea`（M0 文档）、`8f3909a`（M1 core）、`54ae966`（M2 platform）、`f9210c5`（M3 桌面层/菜单栏/Dock）、`5159622`（M4 启动台/系统设置/Apple 菜单）。M5 性能与验证基线见 [`docs/reports/v2-shell-baseline.md`](reports/v2-shell-baseline.md)：release 进程 Working Set 72.7 MB、Private 40.5 MB、空闲 CPU 约 93.8 ms/5 s、启动 `ui_shown_ms=110 ms`。后续迭代围绕本方案继续。
+
 ### 实现备注（M3 / M4 实测记录）
 
 - **Slint 八位颜色格式是 `#RRGGBBAA`，不是 `#AARRGGBB`**：透明度必须写在末尾（如 `#FFFFFF26` 表示 15% 白、`#0A84FF3D` 表示 24% 蓝）。按 ARGB 书写会被解析成不透明青色/亮色，菜单栏悬停、Dock 描边、启动台搜索框均受影响。
