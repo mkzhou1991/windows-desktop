@@ -3,6 +3,10 @@
 //! - apply DWM rounded corners / dark mode / best-effort backdrop material
 //! - subclass the window procedure for caption dragging and resize borders
 
+// `HWND` is an opaque OS handle, not a dereferenceable Rust pointer. All Win32
+// calls are kept inside `unsafe` blocks at the FFI boundary.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
