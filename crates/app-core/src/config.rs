@@ -1,148 +1,134 @@
+//! Persistent configuration for the desktop shell (`shell.json`).
+
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{AppError, AppResult};
-use crate::hash::HashAlgorithm;
+use crate::error::ShellResult;
 
 pub const APP_DIR_NAME: &str = "windows-desktop";
+pub const CONFIG_FILE_NAME: &str = "shell.json";
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
+/// Built-in wallpaper palettes shared by the desktop layer and Launchpad.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum ThemeMode {
+pub enum Wallpaper {
+    /// Warm sunset over deep blue (default).
     #[default]
-    System,
-    Light,
-    Dark,
+    Sonoma,
+    /// Violet and pink dusk.
+    Monterey,
+    /// Cool blue and teal night.
+    BigSur,
 }
 
-impl ThemeMode {
-    pub fn from_code(code: i32) -> Self {
-        match code {
-            1 => ThemeMode::Light,
-            2 => ThemeMode::Dark,
-            _ => ThemeMode::System,
-        }
-    }
+impl Wallpaper {
+    pub const ALL: [Wallpaper; 3] = [Wallpaper::Sonoma, Wallpaper::Monterey, Wallpaper::BigSur];
 
-    pub fn code(self) -> i32 {
+    pub fn label(self) -> &'static str {
         match self {
-            ThemeMode::System => 0,
-            ThemeMode::Light => 1,
-            ThemeMode::Dark => 2,
+            Wallpaper::Sonoma => "索诺玛",
+            Wallpaper::Monterey => "蒙特雷",
+            Wallpaper::BigSur => "大苏尔",
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Wallpaper::Sonoma => "暖橙日落",
+            Wallpaper::Monterey => "紫粉暮色",
+            Wallpaper::BigSur => "深海蓝调",
+        }
+    }
+
+    pub fn id(self) -> i32 {
+        match self {
+            Wallpaper::Sonoma => 0,
+            Wallpaper::Monterey => 1,
+            Wallpaper::BigSur => 2,
+        }
+    }
+
+    pub fn from_id(id: i32) -> Wallpaper {
+        match id {
+            1 => Wallpaper::Monterey,
+            2 => Wallpaper::BigSur,
+            _ => Wallpaper::Sonoma,
         }
     }
 }
 
-/// Persisted application configuration. All fields have defaults so that adding
-/// a field in a later version never breaks an existing config file.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// User-visible shell preferences. Unknown fields are ignored for forward
+/// compatibility; missing fields fall back to defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct AppConfig {
+pub struct ShellConfig {
     pub schema_version: u32,
-    pub theme: ThemeMode,
-    pub close_to_tray: bool,
     pub autostart: bool,
-    pub reduce_transparency: bool,
-    pub sidebar_collapsed: bool,
-    pub hash_algorithm: HashAlgorithm,
+    pub hide_taskbar: bool,
+    pub show_desktop_icons: bool,
+    pub wallpaper: Wallpaper,
 }
 
-impl Default for AppConfig {
+impl Default for ShellConfig {
     fn default() -> Self {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
-            theme: ThemeMode::System,
-            close_to_tray: false,
             autostart: false,
-            reduce_transparency: false,
-            sidebar_collapsed: false,
-            hash_algorithm: HashAlgorithm::Sha256,
+            hide_taskbar: true,
+            show_desktop_icons: true,
+            wallpaper: Wallpaper::Sonoma,
         }
     }
 }
 
-impl AppConfig {
-    /// Migrate older config layouts to the current schema.
-    pub fn migrate(mut self) -> Self {
-        if self.schema_version == 0 {
-            self.schema_version = 1;
-        }
-        self
-    }
-
-    /// Default per-user config directory (`%APPDATA%\windows-desktop`).
-    pub fn default_dir() -> PathBuf {
+impl ShellConfig {
+    /// Default configuration file location:
+    /// `%APPDATA%\windows-desktop\shell.json`.
+    pub fn default_path() -> PathBuf {
         let base = std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
-        base.join(APP_DIR_NAME)
+        base.join(APP_DIR_NAME).join(CONFIG_FILE_NAME)
     }
 
-    pub fn default_path() -> PathBuf {
-        Self::default_dir().join("config.json")
-    }
-
-    /// Load configuration from the default location.
-    pub fn load() -> AppResult<Self> {
-        Self::load_from(&Self::default_path())
-    }
-
-    /// Load configuration from `path`.
-    ///
-    /// A missing file yields the default config. A corrupt file is backed up
-    /// (`.bak`) and replaced by defaults rather than crashing the app.
-    pub fn load_from(path: &Path) -> AppResult<Self> {
-        match std::fs::read_to_string(path) {
-            Ok(text) => match serde_json::from_str::<AppConfig>(&text) {
-                Ok(config) => Ok(config.migrate()),
+    /// Load configuration from `path`. A missing file returns defaults; an
+    /// unreadable or malformed file falls back to defaults with a warning so
+    /// that a corrupt config can never prevent the shell from starting.
+    pub fn load(path: &Path) -> ShellConfig {
+        match fs::read_to_string(path) {
+            Ok(text) => match serde_json::from_str::<ShellConfig>(&text) {
+                Ok(mut config) => {
+                    config.schema_version = CURRENT_SCHEMA_VERSION;
+                    config
+                }
                 Err(err) => {
-                    tracing::warn!(%err, path = %path.display(), "config file is corrupt, falling back to defaults");
-                    let backup = path.with_extension("json.bak");
-                    if let Err(io_err) = std::fs::copy(path, &backup) {
-                        tracing::warn!(%io_err, "failed to back up corrupt config");
-                    }
-                    Ok(AppConfig::default())
+                    tracing::warn!(%err, path = %path.display(), "invalid shell config; using defaults");
+                    ShellConfig::default()
                 }
             },
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(AppConfig::default()),
-            Err(err) => Err(AppError::Io(err)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => ShellConfig::default(),
+            Err(err) => {
+                tracing::warn!(%err, path = %path.display(), "cannot read shell config; using defaults");
+                ShellConfig::default()
+            }
         }
     }
 
-    /// Save configuration atomically (write temp file, then rename).
-    pub fn save(&self) -> AppResult<()> {
-        self.save_to(&Self::default_path())
-    }
-
-    pub fn save_to(&self, path: &Path) -> AppResult<()> {
+    /// Atomically save configuration: write to a sibling temp file, then
+    /// rename over the destination.
+    pub fn save(&self, path: &Path) -> ShellResult<()> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(self)?;
-        let mut tmp_name = path.as_os_str().to_os_string();
-        tmp_name.push(".tmp");
-        let tmp_path = PathBuf::from(tmp_name);
-        std::fs::write(&tmp_path, json)?;
-        if let Err(err) = std::fs::rename(&tmp_path, path) {
-            // On some Windows setups rename over an existing file can fail;
-            // fall back to a direct write so settings are not lost.
-            tracing::warn!(%err, "atomic rename failed, writing config directly");
-            let _ = std::fs::remove_file(&tmp_path);
-            std::fs::write(path, serde_json::to_string_pretty(self)?)?;
-        }
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, json)?;
+        fs::rename(&tmp, path)?;
         Ok(())
     }
-}
-
-/// Millisecond timestamp helper used in file names / diagnostics.
-pub fn unix_millis() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -150,59 +136,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn defaults_are_desktop_shell_defaults() {
+        let config = ShellConfig::default();
+        assert_eq!(config.schema_version, 1);
+        assert!(config.hide_taskbar);
+        assert!(config.show_desktop_icons);
+        assert!(!config.autostart);
+        assert_eq!(config.wallpaper, Wallpaper::Sonoma);
+    }
+
+    #[test]
     fn missing_file_returns_defaults() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nope.json");
-        let cfg = AppConfig::load_from(&path).unwrap();
-        assert_eq!(cfg, AppConfig::default());
+        let config = ShellConfig::load(&dir.path().join("missing.json"));
+        assert_eq!(config, ShellConfig::default());
     }
 
     #[test]
-    fn roundtrip_preserves_values() {
+    fn malformed_file_falls_back_to_defaults() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nested").join("config.json");
-        let cfg = AppConfig {
-            theme: ThemeMode::Dark,
-            close_to_tray: true,
-            hash_algorithm: HashAlgorithm::Md5,
-            sidebar_collapsed: true,
-            ..AppConfig::default()
-        };
-        cfg.save_to(&path).unwrap();
-        let loaded = AppConfig::load_from(&path).unwrap();
-        assert_eq!(loaded, cfg);
-        assert!(!path.with_extension("json.tmp").exists());
-    }
-
-    #[test]
-    fn corrupt_file_falls_back_and_backs_up() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        std::fs::write(&path, "{ not valid json").unwrap();
-        let cfg = AppConfig::load_from(&path).unwrap();
-        assert_eq!(cfg, AppConfig::default());
-        assert!(path.with_extension("json.bak").exists());
-    }
-
-    #[test]
-    fn old_schema_is_migrated() {
-        let cfg = AppConfig {
-            schema_version: 0,
-            ..AppConfig::default()
-        }
-        .migrate();
-        assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
+        let path = dir.path().join("shell.json");
+        fs::write(&path, "{ not json").unwrap();
+        assert_eq!(ShellConfig::load(&path), ShellConfig::default());
     }
 
     #[test]
     fn partial_json_uses_field_defaults() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        std::fs::write(&path, r#"{"theme":"dark","close_to_tray":true}"#).unwrap();
-        let cfg = AppConfig::load_from(&path).unwrap();
-        assert_eq!(cfg.theme, ThemeMode::Dark);
-        assert!(cfg.close_to_tray);
-        assert_eq!(cfg.hash_algorithm, HashAlgorithm::Sha256);
-        assert_eq!(cfg.schema_version, CURRENT_SCHEMA_VERSION);
+        let path = dir.path().join("shell.json");
+        fs::write(&path, r#"{"wallpaper":"monterey","hide_taskbar":false}"#).unwrap();
+        let config = ShellConfig::load(&path);
+        assert_eq!(config.wallpaper, Wallpaper::Monterey);
+        assert!(!config.hide_taskbar);
+        assert!(config.show_desktop_icons);
+        assert_eq!(config.schema_version, 1);
+    }
+
+    #[test]
+    fn save_and_load_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("shell.json");
+        let config = ShellConfig {
+            autostart: true,
+            hide_taskbar: false,
+            show_desktop_icons: false,
+            wallpaper: Wallpaper::BigSur,
+            ..ShellConfig::default()
+        };
+        config.save(&path).unwrap();
+        assert_eq!(ShellConfig::load(&path), config);
+    }
+
+    #[test]
+    fn wallpaper_ids_roundtrip() {
+        for wallpaper in Wallpaper::ALL {
+            assert_eq!(Wallpaper::from_id(wallpaper.id()), wallpaper);
+        }
     }
 }
