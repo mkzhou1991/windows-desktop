@@ -1,0 +1,99 @@
+// Shared macOS-style abstract wallpaper: deep gradient base + soft radial
+// colour glows. Each glow lives in its own oversized rectangle so the gradient
+// fades to fully transparent before reaching the rectangle's edges (no hard
+// shapes, no blur filter needed).
+
+export component WallpaperBackground inherits Rectangle {
+    in property <int> variant: 0;
+    in property <bool> dimmed: false;
+
+    width: 100%;
+    height: 100%;
+
+    // Base gradients -------------------------------------------------------
+    if root.variant == 0 : Rectangle {
+        background: @linear-gradient(160deg, #0d1638 0%, #1f2268 28%, #5a2f8c 52%, #b84a78 74%, #e58a5c 100%);
+    }
+    if root.variant == 1 : Rectangle {
+        background: @linear-gradient(155deg, #100923 0%, #2c1657 34%, #5f237e 58%, #b34591 82%, #f09a70 100%);
+    }
+    if root.variant == 2 : Rectangle {
+        background: @linear-gradient(158deg, #04101f 0%, #0a2440 35%, #0f4a63 62%, #1f7c8f 82%, #56b8ad 100%);
+    }
+
+    // Soft radial glows ----------------------------------------------------
+    if root.variant == 0 : Rectangle {
+        x: parent.width * 0.38;
+        y: parent.height * -0.55;
+        width: parent.width * 0.78;
+        height: parent.height * 1.10;
+        background: @radial-gradient(circle, #ffd58acc 0%, #ffab5a66 25%, #ff8a4d00 58%);
+    }
+    if root.variant == 1 : Rectangle {
+        x: parent.width * 0.36;
+        y: parent.height * -0.55;
+        width: parent.width * 0.78;
+        height: parent.height * 1.10;
+        background: @radial-gradient(circle, #ffb3c9cc 0%, #ff6fa866 25%, #ff5a9a00 58%);
+    }
+    if root.variant == 2 : Rectangle {
+        x: parent.width * 0.40;
+        y: parent.height * -0.55;
+        width: parent.width * 0.78;
+        height: parent.height * 1.10;
+        background: @radial-gradient(circle, #8ef2e0cc 0%, #48c8d866 25%, #2aa8c800 58%);
+    }
+
+    if root.variant == 0 : Rectangle {
+        x: parent.width * -0.05;
+        y: parent.height * 0.10;
+        width: parent.width * 0.72;
+        height: parent.height * 0.88;
+        background: @radial-gradient(circle, #e269b088 0%, #c04fa055 26%, #9a3a9000 58%);
+    }
+    if root.variant == 1 : Rectangle {
+        x: parent.width * -0.05;
+        y: parent.height * 0.10;
+        width: parent.width * 0.72;
+        height: parent.height * 0.88;
+        background: @radial-gradient(circle, #c36bef88 0%, #8a4bd855 26%, #6a35b800 58%);
+    }
+    if root.variant == 2 : Rectangle {
+        x: parent.width * -0.05;
+        y: parent.height * 0.10;
+        width: parent.width * 0.72;
+        height: parent.height * 0.88;
+        background: @radial-gradient(circle, #3f7dff88 0%, #2758d855 26%, #1a3fb800 58%);
+    }
+
+    if root.variant == 0 : Rectangle {
+        x: parent.width * -0.20;
+        y: parent.height * 0.50;
+        width: parent.width * 0.66;
+        height: parent.height * 0.82;
+        background: @radial-gradient(circle, #2c3fc088 0%, #202c9055 27%, #131a6000 58%);
+    }
+    if root.variant == 1 : Rectangle {
+        x: parent.width * -0.20;
+        y: parent.height * 0.50;
+        width: parent.width * 0.66;
+        height: parent.height * 0.82;
+        background: @radial-gradient(circle, #2a1f7a99 0%, #1a145555 28%, #0a083500 60%);
+    }
+    if root.variant == 2 : Rectangle {
+        x: parent.width * -0.20;
+        y: parent.height * 0.50;
+        width: parent.width * 0.66;
+        height: parent.height * 0.82;
+        background: @radial-gradient(circle, #0b3a5a99 0%, #07233855 28%, #04152000 60%);
+    }
+
+    // Subtle top light + bottom vignette for depth.
+    Rectangle {
+        background: @linear-gradient(180deg, #1AFFFFFF 0%, #00000000 16%, #00000000 74%, #4D080812 100%);
+    }
+
+    if root.dimmed : Rectangle {
+        background: #8C0A0A12;
+    }
+}

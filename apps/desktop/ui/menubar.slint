@@ -1,0 +1,188 @@
+// Top macOS-style menu bar (30 logical px tall, always on top, full width).
+
+import { Theme } from "theme.slint";
+import { AppleLogo, WifiGlyph, BatteryGlyph, SearchGlyph, ControlCenterGlyph } from "icons.slint";
+
+component MenuTitle inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+
+    width: 46px;
+    height: 22px;
+    border-radius: 5px;
+    background: ta.has-hover ? #26FFFFFF : transparent;
+
+    Text {
+        text: root.label;
+        color: Theme.text-primary;
+        font-size: 13px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component MenuBarWindow inherits Window {
+    title: "WD MenuBar";
+    no-frame: true;
+    always-on-top: true;
+    background: Theme.menubar-bg;
+    default-font-family: Theme.font;
+
+    in property <string> clock-text: "00:00";
+    in property <string> date-text: "1月1日 周一";
+    in property <bool> charging: false;
+    in property <float> battery-level: 0.78;
+
+    callback apple-clicked();
+    callback launchpad-clicked();
+    callback settings-clicked();
+    callback menu-item-clicked(string);
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: @linear-gradient(180deg, #2B2B2E 0%, #242427 100%);
+
+        HorizontalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            padding-left: 8px;
+            padding-right: 12px;
+            spacing: 4px;
+            alignment: center;
+
+            // Apple menu button
+            Rectangle {
+                width: 30px;
+                height: 24px;
+                border-radius: 5px;
+                background: apple-ta.has-hover ? #26FFFFFF : transparent;
+                AppleLogo {
+                    x: 7px;
+                    y: 3px;
+                    width: 16px;
+                    height: 18px;
+                }
+                apple-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.apple-clicked(); }
+                }
+            }
+
+            // Active application name
+            Text {
+                text: "访达";
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 700;
+                vertical-alignment: center;
+                width: 40px;
+            }
+
+            // Application menus
+            HorizontalLayout {
+                height: 100%;
+                spacing: 2px;
+                alignment: center;
+                for title[idx] in ["文件", "编辑", "显示", "前往", "窗口", "帮助"] : MenuTitle {
+                    label: title;
+                    clicked => { root.menu-item-clicked(title); }
+                }
+            }
+
+            // Flexible spacer pushes status items to the right edge.
+            Rectangle {
+                horizontal-stretch: 1;
+                background: transparent;
+            }
+
+            // Right status area
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                border-radius: 5px;
+                background: wifi-ta.has-hover ? #26FFFFFF : transparent;
+                WifiGlyph {
+                    x: 3px;
+                    y: 5px;
+                    width: 18px;
+                    height: 15px;
+                }
+                wifi-ta := TouchArea { mouse-cursor: pointer; }
+            }
+            Rectangle {
+                width: 30px;
+                height: 24px;
+                BatteryGlyph {
+                    x: 1px;
+                    y: 4px;
+                    width: 26px;
+                    height: 16px;
+                    level: root.battery-level;
+                    charging: root.charging;
+                }
+            }
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                border-radius: 5px;
+                background: search-ta.has-hover ? #26FFFFFF : transparent;
+                SearchGlyph {
+                    x: 4px;
+                    y: 4px;
+                    width: 16px;
+                    height: 16px;
+                }
+                search-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.launchpad-clicked(); }
+                }
+            }
+            Rectangle {
+                width: 28px;
+                height: 24px;
+                border-radius: 5px;
+                background: cc-ta.has-hover ? #26FFFFFF : transparent;
+                ControlCenterGlyph {
+                    x: 6px;
+                    y: 3px;
+                    width: 16px;
+                    height: 18px;
+                }
+                cc-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.settings-clicked(); }
+                }
+            }
+
+            Text {
+                text: root.date-text;
+                color: Theme.text-primary;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.clock-text;
+                color: Theme.text-primary;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+
+        // Hairline at the bottom of the bar.
+        Rectangle {
+            x: 0;
+            y: parent.height - 1px;
+            width: parent.width;
+            height: 1px;
+            background: #33FFFFFF;
+        }
+    }
+}

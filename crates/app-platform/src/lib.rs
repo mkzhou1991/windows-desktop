@@ -4,9 +4,14 @@
 //! single instance and autostart.
 
 #[cfg(windows)]
+pub use windows_sys::Win32::Foundation::HWND;
+
+#[cfg(windows)]
 pub mod appbar;
 #[cfg(windows)]
 pub mod autostart;
+#[cfg(windows)]
+pub mod clock;
 #[cfg(windows)]
 pub mod icons;
 #[cfg(windows)]

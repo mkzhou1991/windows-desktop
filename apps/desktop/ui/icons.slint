@@ -1,0 +1,338 @@
+// Vector pictograms used by the Dock and menu bar. Drawing them with Slint
+// primitives keeps the shell free of image assets and crisp at any DPI.
+
+import { Theme } from "theme.slint";
+
+export component AppleLogo inherits Rectangle {
+    in property <color> tint: #F5F5F7;
+    background: transparent;
+
+    Path {
+        x: 0;
+        y: parent.height * 0.2;
+        width: 100%;
+        height: 80%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.tint;
+        commands: "M 12 21 C 10 21 9 22 8 22 C 4 22 1 18 1 12 C 1 7 4 5 7 5 C 9 5 10.5 6 12 6 C 13.5 6 15 5 17 5 C 20 5 23 7 23 12 C 23 18 20 22 16 22 C 15 22 14 21 12 21 Z";
+    }
+    Path {
+        x: parent.width * 0.42;
+        y: 0;
+        width: parent.width * 0.46;
+        height: parent.height * 0.4;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        fill: root.tint;
+        commands: "M 2 9 C 2 4 5 1 10 0 C 10.5 5 7 8.5 2 9 Z";
+    }
+    // The classic bite.
+    Rectangle {
+        x: parent.width * 0.72;
+        y: parent.height * 0.4;
+        width: parent.width * 0.38;
+        height: parent.width * 0.38;
+        border-radius: 9999px;
+        background: Theme.menubar-bg;
+    }
+}
+
+export component WifiGlyph inherits Rectangle {
+    in property <color> tint: #F5F5F7;
+    background: transparent;
+    Path {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 72%;
+        viewbox-width: 24;
+        viewbox-height: 18;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 2.2px;
+        commands: "M 2 7 C 7 1.5 17 1.5 22 7 M 5.5 10.5 C 9 7 15 7 18.5 10.5 M 9 14 C 10.6 12.4 13.4 12.4 15 14";
+    }
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - 4px;
+        width: 4px;
+        height: 4px;
+        border-radius: 9999px;
+        background: root.tint;
+    }
+}
+
+export component BatteryGlyph inherits Rectangle {
+    in property <color> tint: #F5F5F7;
+    in property <float> level: 0.78;
+    in property <bool> charging: false;
+    background: transparent;
+
+    Rectangle {
+        x: 0;
+        y: (parent.height - 11px) / 2;
+        width: 23px;
+        height: 11px;
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: root.tint;
+        background: transparent;
+    }
+    Rectangle {
+        x: 2.5px;
+        y: (parent.height - 6px) / 2;
+        width: 19px * root.level;
+        height: 6px;
+        border-radius: 1.5px;
+        background: root.charging ? #34C759 : root.tint;
+    }
+    Rectangle {
+        x: 24px;
+        y: (parent.height - 5px) / 2;
+        width: 2px;
+        height: 5px;
+        border-radius: 1px;
+        background: root.tint;
+    }
+}
+
+export component SearchGlyph inherits Rectangle {
+    in property <color> tint: #F5F5F7;
+    background: transparent;
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: 11px;
+        height: 11px;
+        border-radius: 9999px;
+        border-width: 1.6px;
+        border-color: root.tint;
+        background: transparent;
+    }
+    Path {
+        x: 10px;
+        y: 10px;
+        width: 6px;
+        height: 6px;
+        viewbox-width: 6;
+        viewbox-height: 6;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        commands: "M 0 0 L 6 6";
+    }
+}
+
+export component ControlCenterGlyph inherits Rectangle {
+    in property <color> tint: #F5F5F7;
+    background: transparent;
+    Rectangle {
+        x: 0;
+        y: 1px;
+        width: 16px;
+        height: 7px;
+        border-radius: 9999px;
+        border-width: 1.2px;
+        border-color: root.tint;
+        background: transparent;
+        Rectangle {
+            x: 2px;
+            y: 1.8px;
+            width: 3.4px;
+            height: 3.4px;
+            border-radius: 9999px;
+            background: root.tint;
+        }
+    }
+    Rectangle {
+        x: 0;
+        y: 10px;
+        width: 16px;
+        height: 7px;
+        border-radius: 9999px;
+        border-width: 1.2px;
+        border-color: root.tint;
+        background: transparent;
+        Rectangle {
+            x: 10.6px;
+            y: 1.8px;
+            width: 3.4px;
+            height: 3.4px;
+            border-radius: 9999px;
+            background: root.tint;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dock app icons (macOS-inspired rounded squares)
+// ---------------------------------------------------------------------------
+
+export component FinderIcon inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    border-radius: 11px;
+    background: @linear-gradient(180deg, #4FB8FF 0%, #0A7CFF 55%, #0663E0 100%);
+    Rectangle {
+        x: parent.width * 0.5;
+        y: 0;
+        width: parent.width * 0.5;
+        height: 100%;
+        background: #2EFFFFFF;
+    }
+    Rectangle {
+        x: parent.width * 0.26;
+        y: parent.height * 0.24;
+        width: parent.width * 0.09;
+        height: parent.height * 0.16;
+        border-radius: 9999px;
+        background: #0B2B55;
+    }
+    Rectangle {
+        x: parent.width * 0.65;
+        y: parent.height * 0.24;
+        width: parent.width * 0.09;
+        height: parent.height * 0.16;
+        border-radius: 9999px;
+        background: #0B2B55;
+    }
+    Path {
+        x: parent.width * 0.2;
+        y: parent.height * 0.46;
+        width: parent.width * 0.6;
+        height: parent.height * 0.28;
+        viewbox-width: 30;
+        viewbox-height: 14;
+        fill: transparent;
+        stroke: #0B2B55;
+        stroke-width: 2.6px;
+        commands: "M 3 2 C 8 11 22 11 27 2";
+    }
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 11px;
+        border-width: 1px;
+        border-color: #55FFFFFF;
+        background: transparent;
+    }
+}
+
+export component LaunchpadIcon inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    border-radius: 11px;
+    background: @linear-gradient(180deg, #F7F7FA 0%, #D8D8E0 100%);
+    Rectangle { x: parent.width * 0.16; y: parent.width * 0.16; width: parent.width * 0.18; height: parent.width * 0.18; border-radius: 3px; background: #FF5F57; }
+    Rectangle { x: parent.width * 0.41; y: parent.width * 0.16; width: parent.width * 0.18; height: parent.width * 0.18; border-radius: 3px; background: #FEBC2E; }
+    Rectangle { x: parent.width * 0.66; y: parent.width * 0.16; width: parent.width * 0.18; height: parent.width * 0.18; border-radius: 3px; background: #28C840; }
+    Rectangle { x: parent.width * 0.16; y: parent.width * 0.41; width: parent.width * 0.18; height: parent.width * 0.18; border-radius: 3px; background: #0A84FF; }
+    Rectangle { x: parent.width * 0.41; y: parent.width * 0.41; width: parent.width * 0.18; height: parent.width * 0.18; border-radius: 3px; background: #AF52DE; }
+    Rectangle { x: parent.width * 0.66; y: parent.width * 0.41; width: parent.width * 0.18; height: parent.width * 0.18; border-radius: 3px; background: #FF9500; }
+    Rectangle { x: parent.width * 0.16; y: parent.width * 0.66; width: parent.width * 0.18; height: parent.width * 0.18; border-radius: 3px; background: #5AC8FA; }
+    Rectangle { x: parent.width * 0.41; y: parent.width * 0.66; width: parent.width * 0.18; height: parent.width * 0.18; border-radius: 3px; background: #FF2D55; }
+    Rectangle { x: parent.width * 0.66; y: parent.width * 0.66; width: parent.width * 0.18; height: parent.width * 0.18; border-radius: 3px; background: #34C759; }
+    Rectangle { width: 100%; height: 100%; border-radius: 11px; border-width: 1px; border-color: #66FFFFFF; background: transparent; }
+}
+
+export component BrowserIcon inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    border-radius: 9999px;
+    background: @linear-gradient(160deg, #64D2FF 0%, #0A84FF 45%, #0040DD 100%);
+    Rectangle { width: 100%; height: 100%; border-radius: 9999px; border-width: 1px; border-color: #66FFFFFF; background: transparent; }
+    Path {
+        x: parent.width * 0.22;
+        y: parent.height * 0.22;
+        width: parent.width * 0.56;
+        height: parent.height * 0.56;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: #FFFFFF;
+        commands: "M 19 5 L 14 14 L 5 19 L 10 10 Z";
+    }
+    Rectangle {
+        x: parent.width * 0.46;
+        y: parent.height * 0.46;
+        width: parent.width * 0.08;
+        height: parent.height * 0.08;
+        border-radius: 9999px;
+        background: #0A84FF;
+    }
+}
+
+export component TerminalIcon inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    border-radius: 11px;
+    background: @linear-gradient(180deg, #3A3A3F 0%, #1C1C1F 100%);
+    Text {
+        x: parent.width * 0.1;
+        y: 0;
+        width: parent.width * 0.8;
+        height: 100%;
+        text: ">_";
+        color: #F5F5F7;
+        font-family: "Cascadia Mono";
+        font-weight: 700;
+        font-size: 20px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    Rectangle { width: 100%; height: 100%; border-radius: 11px; border-width: 1px; border-color: #44FFFFFF; background: transparent; }
+}
+
+export component SettingsIcon inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    border-radius: 11px;
+    background: @linear-gradient(180deg, #A8A8B0 0%, #6E6E78 100%);
+    Rectangle { x: parent.width * 0.18; y: parent.height * 0.27; width: parent.width * 0.64; height: 3px; border-radius: 2px; background: #2B2B30; }
+    Rectangle { x: parent.width * 0.55; y: parent.height * 0.19; width: parent.width * 0.18; height: parent.width * 0.18; border-radius: 9999px; background: #F5F5F7; }
+    Rectangle { x: parent.width * 0.18; y: parent.height * 0.48; width: parent.width * 0.64; height: 3px; border-radius: 2px; background: #2B2B30; }
+    Rectangle { x: parent.width * 0.27; y: parent.height * 0.40; width: parent.width * 0.18; height: parent.width * 0.18; border-radius: 9999px; background: #F5F5F7; }
+    Rectangle { x: parent.width * 0.18; y: parent.height * 0.69; width: parent.width * 0.64; height: 3px; border-radius: 2px; background: #2B2B30; }
+    Rectangle { x: parent.width * 0.46; y: parent.height * 0.61; width: parent.width * 0.18; height: parent.width * 0.18; border-radius: 9999px; background: #F5F5F7; }
+    Rectangle { width: 100%; height: 100%; border-radius: 11px; border-width: 1px; border-color: #66FFFFFF; background: transparent; }
+}
+
+export component TrashIcon inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    Rectangle { x: parent.width * 0.22; y: parent.height * 0.10; width: parent.width * 0.56; height: parent.height * 0.09; border-radius: 3px; background: #E6E6EC; }
+    Rectangle { x: parent.width * 0.40; y: parent.height * 0.01; width: parent.width * 0.20; height: parent.height * 0.10; border-radius: 3px; background: #E6E6EC; }
+    Rectangle {
+        x: parent.width * 0.25;
+        y: parent.height * 0.24;
+        width: parent.width * 0.50;
+        height: parent.height * 0.68;
+        border-radius: 7px;
+        background: @linear-gradient(180deg, #D8D8E0E6 0%, #9C9CA8E6 100%);
+        border-width: 1px;
+        border-color: #88FFFFFF;
+    }
+    Rectangle { x: parent.width * 0.39; y: parent.height * 0.34; width: parent.width * 0.05; height: parent.height * 0.48; border-radius: 2px; background: #6B6B7699; }
+    Rectangle { x: parent.width * 0.55; y: parent.height * 0.34; width: parent.width * 0.05; height: parent.height * 0.48; border-radius: 2px; background: #6B6B7699; }
+}
+
+// Drive icon for the desktop "Macintosh HD".
+export component DriveIcon inherits Rectangle {
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    Rectangle {
+        x: parent.width * 0.08;
+        y: parent.height * 0.18;
+        width: parent.width * 0.84;
+        height: parent.height * 0.52;
+        border-radius: 9px;
+        background: @linear-gradient(180deg, #F4F4F7 0%, #B9B9C4 100%);
+        border-width: 1px;
+        border-color: #AAFFFFFF;
+    }
+    Rectangle { x: parent.width * 0.20; y: parent.height * 0.58; width: parent.width * 0.12; height: 5px; border-radius: 9999px; background: #6E6E78; }
+    Rectangle { x: parent.width * 0.70; y: parent.height * 0.24; width: parent.width * 0.12; height: parent.width * 0.12; border-radius: 9999px; background: #4A4A55; }
+    Rectangle { x: parent.width * 0.26; y: parent.height * 0.76; width: parent.width * 0.48; height: 6px; border-radius: 4px; background: #B9B9C4; }
+}

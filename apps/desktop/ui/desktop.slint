@@ -1,0 +1,81 @@
+// Full-screen desktop layer: wallpaper + desktop icons. Sits below ordinary
+// application windows and above the native Explorer desktop.
+
+import { Theme } from "theme.slint";
+import { WallpaperBackground } from "wallpaper.slint";
+import { DriveIcon, TrashIcon } from "icons.slint";
+
+component DesktopIcon inherits Rectangle {
+    in property <int> icon-kind: 0;
+    in property <string> label;
+    callback clicked();
+
+    width: 96px;
+    height: 98px;
+    background: ta.has-hover ? #1AFFFFFF : transparent;
+    border-radius: 10px;
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 6px;
+        width: 58px;
+        height: 58px;
+        background: transparent;
+        if root.icon-kind == 0 : DriveIcon { }
+        if root.icon-kind == 1 : TrashIcon { }
+    }
+    Text {
+        x: 2px;
+        y: 68px;
+        width: parent.width - 4px;
+        height: 26px;
+        text: root.label;
+        color: Theme.text-primary;
+        font-size: 12px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component DesktopWindow inherits Window {
+    title: "WD Desktop";
+    no-frame: true;
+    background: #14142A;
+    default-font-family: Theme.font;
+
+    in property <int> wallpaper: 0;
+    in property <bool> show-icons: true;
+
+    callback desktop-clicked();
+    callback open-this-pc();
+    callback open-recycle-bin();
+
+    WallpaperBackground {
+        variant: root.wallpaper;
+    }
+
+    // Clicking empty desktop space dismisses transient popups.
+    TouchArea {
+        clicked => { root.desktop-clicked(); }
+    }
+
+    if root.show-icons : DesktopIcon {
+        x: root.width - 116px;
+        y: 46px;
+        icon-kind: 0;
+        label: "Macintosh HD";
+        clicked => { root.open-this-pc(); }
+    }
+    if root.show-icons : DesktopIcon {
+        x: root.width - 116px;
+        y: 166px;
+        icon-kind: 1;
+        label: "回收站";
+        clicked => { root.open-recycle-bin(); }
+    }
+}

@@ -1,0 +1,174 @@
+// Bottom Dock window. The window itself is full-width and uses the chroma-key
+// background (#FF00FE) which Win32 turns transparent + click-through; only the
+// rounded dock card in the center is visible.
+
+import { Theme } from "theme.slint";
+import {
+    LaunchpadIcon,
+    FinderIcon,
+    BrowserIcon,
+    TerminalIcon,
+    SettingsIcon,
+    TrashIcon,
+} from "icons.slint";
+
+component DockItem inherits Rectangle {
+    in property <int> icon-kind: 0;
+    in property <string> label;
+    in property <bool> running: false;
+    property <bool> hovered: ta.has-hover;
+    callback clicked();
+
+    width: 58px;
+    height: 70px;
+    background: transparent;
+
+    // macOS-style name bubble shown above the icon on hover.
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.hovered ? 2px : 12px;
+        width: label-text.preferred-width + 18px;
+        height: 24px;
+        border-radius: 8px;
+        background: #F21C1C1E;
+        border-width: 1px;
+        border-color: #33FFFFFF;
+        opacity: root.hovered ? 1 : 0;
+        animate opacity { duration: 120ms; easing: ease-out; }
+        animate y { duration: 120ms; easing: ease-out; }
+
+        label-text := Text {
+            x: 0;
+            y: 0;
+            width: 100%;
+            height: 100%;
+            text: root.label;
+            color: Theme.text-primary;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    // Icon tile: magnifies and lifts on hover.
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.hovered ? 12px : 20px;
+        width: root.hovered ? Theme.dock-icon-hover-size : Theme.dock-icon-size;
+        height: self.width;
+        background: transparent;
+        animate y, width, height { duration: 120ms; easing: ease-out; }
+
+        if root.icon-kind == 0 : LaunchpadIcon { }
+        if root.icon-kind == 1 : FinderIcon { }
+        if root.icon-kind == 2 : BrowserIcon { }
+        if root.icon-kind == 3 : TerminalIcon { }
+        if root.icon-kind == 4 : SettingsIcon { }
+        if root.icon-kind == 5 : TrashIcon { }
+    }
+
+    // Running indicator dot.
+    Rectangle {
+        visible: root.running;
+        x: (parent.width - self.width) / 2;
+        y: parent.height - 6px;
+        width: 4px;
+        height: 4px;
+        border-radius: 9999px;
+        background: #F5F5F7;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component DockWindow inherits Window {
+    title: "WD Dock";
+    no-frame: true;
+    always-on-top: true;
+    background: Theme.chroma-key;
+    default-font-family: Theme.font;
+
+    in property <bool> finder-running: true;
+    in property <bool> browser-running: false;
+    in property <bool> terminal-running: false;
+
+    callback launchpad-clicked();
+    callback finder-clicked();
+    callback browser-clicked();
+    callback terminal-clicked();
+    callback settings-clicked();
+    callback trash-clicked();
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        background: Theme.chroma-key;
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 6px;
+            width: 416px;
+            height: Theme.dock-card-height;
+            border-radius: 22px;
+            background: @linear-gradient(180deg, #3D3D43F5 0%, #2A2A2FF5 100%);
+            border-width: 1px;
+            border-color: #4DFFFFFF;
+            clip: false;
+
+            HorizontalLayout {
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: 100%;
+                padding-left: 13px;
+                padding-right: 13px;
+                spacing: 6px;
+                alignment: center;
+
+                DockItem {
+                    icon-kind: 0;
+                    label: "启动台";
+                    clicked => { root.launchpad-clicked(); }
+                }
+                DockItem {
+                    icon-kind: 1;
+                    label: "访达";
+                    running: root.finder-running;
+                    clicked => { root.finder-clicked(); }
+                }
+                DockItem {
+                    icon-kind: 2;
+                    label: "浏览器";
+                    running: root.browser-running;
+                    clicked => { root.browser-clicked(); }
+                }
+                DockItem {
+                    icon-kind: 3;
+                    label: "终端";
+                    running: root.terminal-running;
+                    clicked => { root.terminal-clicked(); }
+                }
+                Rectangle {
+                    width: 1px;
+                    height: 46px;
+                    background: #4DFFFFFF;
+                }
+                DockItem {
+                    icon-kind: 4;
+                    label: "系统设置";
+                    clicked => { root.settings-clicked(); }
+                }
+                DockItem {
+                    icon-kind: 5;
+                    label: "废纸篓";
+                    clicked => { root.trash-clicked(); }
+                }
+            }
+        }
+    }
+}

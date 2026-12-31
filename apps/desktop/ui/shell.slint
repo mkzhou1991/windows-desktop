@@ -1,0 +1,8 @@
+// Root Slint bundle: exports every top-level window of the desktop shell so
+// that a single `slint_build` invocation generates all Rust bindings.
+
+import { MenuBarWindow } from "menubar.slint";
+import { DockWindow } from "dock.slint";
+import { DesktopWindow } from "desktop.slint";
+
+export { MenuBarWindow, DockWindow, DesktopWindow }
