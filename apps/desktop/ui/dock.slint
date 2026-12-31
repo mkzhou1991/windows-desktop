@@ -1,15 +1,25 @@
 // Bottom macOS-style Dock: a single floating frosted-glass card.
 //
-// The native window is 493x122 logical px (centered at the bottom of the
-// screen). The Slint window is black-keyed and the DWM acrylic backdrop fills
-// the keyed pixels, so the card is real blurred wallpaper/app content rather
-// than a painted gradient. Win32 clips the window to a rounded region (card,
-// optionally unioned with the hover tooltip bubble).
+// The native window is 493x142 logical px (centered at the bottom of the
+// screen). Most of the extra top headroom is transparent and only exposed
+// while an icon is hovered: like macOS, magnified icons lift above the glass
+// card, with the tooltip floating above them. The visible-glass area itself is
+// unchanged at x=18 y=50 w=457 h=86 (window bottom - card top = 92 logical px),
+// so maximized windows still end exactly at the card's top edge.
 //
-// Geometry (logical px):
-//   card     x=18 y=30 w=457 h=86 radius=26  -> 12 margin + 6*64 + 6*8 + 1 + 12
-//   items    64x78 centered on the card       -> icon 52, hover 64
-//   centers  [44, 116, 188, 260, 341, 413] relative to card (symmetric)
+// The Slint surface is black-keyed (chroma key) and topped by a native
+// topmost per-pixel-alpha veil window (`WD Dock Veil`) that supplies the dark
+// frosted tint even when an ordinary window is dragged underneath the Dock.
+// Win32 clips the Dock window to a rounded region that is the card alone, or
+// the card unioned with the hovered icon's lift/tooltip lobe.
+//
+// Geometry (logical px, window space):
+//   window   493x142
+//   card     x=18 y=50 w=457 h=86 radius=26  -> 12 margin + 6*64 + 6*8 + 1 + 12
+//   items    64x78 centered on the card (top y=54)
+//   icon     52 at item y=14 (y=68..120); hover 84 at item y=-18 (y=36..120)
+//   tooltip  h=24, hover y=-50 (window y=4..28); hover lobe y=3..50, width 84
+//   centers  [62, 134, 206, 278, 359, 431] in window space
 
 import { Theme } from "theme.slint";
 
@@ -19,17 +29,20 @@ component DockItem inherits Rectangle {
     in property <bool> running: false;
     property <bool> hovered: ta.has-hover;
     callback clicked();
+    callback hovered-changed(bool);
 
     width: 64px;
     height: 78px;
     background: transparent;
 
-    // macOS tooltip: floats above the icon, fully inside the dock window so
-    // the static rounded window region (card + every tooltip bubble) can
-    // expose it above the glass card without any runtime region update.
+    changed hovered => { root.hovered-changed(root.hovered); }
+
+    // macOS tooltip: floats above the magnified icon. While hovered it sits in
+    // the transparent headroom above the card, exposed by the dynamic hover
+    // lobe in the window region.
     Rectangle {
         x: (parent.width - self.width) / 2;
-        y: root.hovered ? -22px : -10px;
+        y: root.hovered ? -50px : -10px;
         width: label-text.preferred-width + 20px;
         height: 24px;
         border-radius: 8px;
@@ -53,14 +66,15 @@ component DockItem inherits Rectangle {
         }
     }
 
-    // Icon tile: magnifies and lifts on hover, keeping its horizontal center.
+    // Icon tile: magnifies noticeably on hover (52 -> 84 px, ~1.6x) and lifts
+    // above the glass card while keeping its bottom edge and center anchored.
     Rectangle {
         x: (parent.width - self.width) / 2;
-        y: root.hovered ? 6px : 14px;
-        width: root.hovered ? 64px : 52px;
+        y: root.hovered ? -18px : 14px;
+        width: root.hovered ? 84px : 52px;
         height: self.width;
         background: transparent;
-        animate y, width, height { duration: 140ms; easing: ease-out; }
+        animate y, width, height { duration: 150ms; easing: ease-out; }
 
         if root.icon-kind == 0 : Image { width: 100%; height: 100%; source: @image-url("assets/launchpad.png"); image-fit: contain; }
         if root.icon-kind == 1 : Image { width: 100%; height: 100%; source: @image-url("assets/finder.png"); image-fit: contain; }
@@ -91,7 +105,8 @@ export component DockWindow inherits Window {
     title: "WD Dock";
     no-frame: true;
     always-on-top: true;
-    // Black is the transparency key; DWM acrylic fills keyed pixels.
+    // Black is the transparency key; the topmost "WD Dock Veil" window behind
+    // this one supplies the dark frosted tint and DWM blur shows the backdrop.
     background: #000000;
     default-font-family: Theme.font;
 
@@ -105,6 +120,7 @@ export component DockWindow inherits Window {
     callback terminal-clicked();
     callback settings-clicked();
     callback trash-clicked();
+    callback hover-changed(int, bool);
 
     Rectangle {
         x: 0;
@@ -113,14 +129,14 @@ export component DockWindow inherits Window {
         height: 100%;
         background: transparent;
 
-        // Glass card: background stays transparent so the blurred desktop and
-        // its dark vibrancy veil show through. No hard outline or specular
-        // stroke: on a dark glass panel a 1px rim reads as two awkward
-        // horizontal lines at the top and bottom, so the silhouette is defined
-        // purely by the rounded tint veil behind the window instead.
+        // Glass card: background stays transparent so the frosted veil behind
+        // the window shows through. No hard outline or specular stroke: on a
+        // dark glass panel a 1px rim reads as two awkward horizontal lines at
+        // the top and bottom, so the silhouette is defined purely by the
+        // rounded tint veil behind the window.
         Rectangle {
             x: 18px;
-            y: 30px;
+            y: 50px;
             width: 457px;
             height: 86px;
             border-radius: 26px;
@@ -142,24 +158,28 @@ export component DockWindow inherits Window {
                     icon-kind: 0;
                     label: "启动台";
                     clicked => { root.launchpad-clicked(); }
+                    hovered-changed(hovered) => { root.hover-changed(0, hovered); }
                 }
                 DockItem {
                     icon-kind: 1;
                     label: "访达";
                     running: root.finder-running;
                     clicked => { root.finder-clicked(); }
+                    hovered-changed(hovered) => { root.hover-changed(1, hovered); }
                 }
                 DockItem {
                     icon-kind: 2;
                     label: "浏览器";
                     running: root.browser-running;
                     clicked => { root.browser-clicked(); }
+                    hovered-changed(hovered) => { root.hover-changed(2, hovered); }
                 }
                 DockItem {
                     icon-kind: 3;
                     label: "终端";
                     running: root.terminal-running;
                     clicked => { root.terminal-clicked(); }
+                    hovered-changed(hovered) => { root.hover-changed(3, hovered); }
                 }
                 Rectangle {
                     width: 1px;
@@ -170,11 +190,13 @@ export component DockWindow inherits Window {
                     icon-kind: 4;
                     label: "系统设置";
                     clicked => { root.settings-clicked(); }
+                    hovered-changed(hovered) => { root.hover-changed(4, hovered); }
                 }
                 DockItem {
                     icon-kind: 5;
                     label: "废纸篓";
                     clicked => { root.trash-clicked(); }
+                    hovered-changed(hovered) => { root.hover-changed(5, hovered); }
                 }
             }
         }

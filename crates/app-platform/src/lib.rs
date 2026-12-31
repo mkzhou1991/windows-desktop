@@ -29,4 +29,6 @@ pub mod system;
 #[cfg(windows)]
 pub mod taskbar;
 #[cfg(windows)]
+pub mod veil;
+#[cfg(windows)]
 pub mod window;

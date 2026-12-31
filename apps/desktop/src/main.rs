@@ -89,7 +89,7 @@ fn main() -> anyhow::Result<()> {
         .window()
         .set_size(slint::LogicalSize::new(logical_w, 30.0));
     dock.window()
-        .set_size(slint::LogicalSize::new(493.0, 122.0));
+        .set_size(slint::LogicalSize::new(493.0, 142.0));
     launchpad
         .window()
         .set_size(slint::LogicalSize::new(logical_w, logical_h));

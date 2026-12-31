@@ -14,7 +14,9 @@ use app_core::catalog::{is_noise_name, normalize_catalog, AppEntry};
 use app_core::config::{ShellConfig, Wallpaper};
 use app_core::launchpad::{row_len, search_rows, AppTile};
 use app_platform::icons::IconRgba;
-use app_platform::{autostart, clock, icons, launch, processes, start_menu, system, window, HWND};
+use app_platform::{
+    autostart, clock, icons, launch, processes, start_menu, system, veil, window, HWND,
+};
 use slint::ComponentHandle;
 use tracing::{info, warn};
 
@@ -44,6 +46,8 @@ pub struct WindowHandles {
     pub launchpad: Option<HWND>,
     pub settings: Option<HWND>,
     pub apple: Option<HWND>,
+    pub menu_veil: Option<HWND>,
+    pub dock_veil: Option<HWND>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -141,6 +145,7 @@ pub struct AppState {
     pub last_clock: RefCell<String>,
     pub last_active_key: RefCell<String>,
     pub last_running_check: RefCell<Instant>,
+    pub dock_hover_gen: Cell<u64>,
     pub taskbar_hidden: Cell<bool>,
     pub timer: RefCell<Option<slint::Timer>>,
     pub started: Instant,
@@ -175,6 +180,7 @@ impl AppState {
             last_clock: RefCell::new(String::new()),
             last_active_key: RefCell::new(String::new()),
             last_running_check: RefCell::new(Instant::now() - Duration::from_secs(10)),
+            dock_hover_gen: Cell::new(0),
             taskbar_hidden: Cell::new(false),
             timer: RefCell::new(None),
             started: Instant::now(),
@@ -428,38 +434,83 @@ fn place_apple_menu(hwnd: HWND) {
     );
 }
 
-/// Geometry of the floating glass Dock card inside its 493x122 window.
+/// Geometry of the floating glass Dock card inside its 493x142 window.
+/// The card keeps its original on-screen footprint (top edge 92 logical px
+/// above the window bottom); the extra 20 px of window height is transparent
+/// hover headroom for the enlarged icon and its tooltip.
 fn dock_card_rect() -> (i32, i32, i32, i32, i32) {
     (
         window::to_physical(18.0),
-        window::to_physical(30.0),
+        window::to_physical(50.0),
         window::to_physical(457.0),
         window::to_physical(86.0),
         window::to_physical(26.0),
     )
 }
 
-/// Rounded tooltip bubbles for all six Dock icons in physical window
-/// coordinates. They are unioned into the Dock's rounded region once at
-/// startup so hover never re-runs `SetWindowRgn` (which triggers a Win11 DWM
-/// 1px white line along the region's bottom edge and a transient white flash).
-fn dock_tooltip_bubbles() -> Vec<(i32, i32, i32, i32, i32)> {
+/// Transparent headroom lobe exposed while Dock icon `index` is hovered: it
+/// spans the enlarged 84 px icon column from the tooltip top down to the card
+/// top edge, so the magnified icon can float above the card like macOS.
+fn dock_hover_lobe(index: usize) -> Option<(i32, i32, i32, i32, i32)> {
     // Window-space centers of the six icon slots (card x=18 + slot center).
     let centers = [62.0_f32, 134.0, 206.0, 278.0, 359.0, 431.0];
-    let widths = [68.0_f32, 46.0, 57.0, 46.0, 68.0, 57.0];
-    centers
-        .iter()
-        .zip(widths.iter())
-        .map(|(&center, &width)| {
-            (
-                window::to_physical(center - width / 2.0),
-                window::to_physical(11.0),
-                window::to_physical(width),
-                window::to_physical(26.0),
-                window::to_physical(9.0),
-            )
-        })
-        .collect()
+    let center = *centers.get(index)?;
+    let width = 84.0;
+    Some((
+        window::to_physical(center - width / 2.0),
+        window::to_physical(3.0),
+        window::to_physical(width),
+        window::to_physical(47.0),
+        window::to_physical(9.0),
+    ))
+}
+
+/// Update the Dock window region for the hovered icon. While an icon is
+/// hovered the region is card ∪ enlarge-lobe; after leaving, the card-only
+/// region is restored after the 150 ms magnify/tooltip animation finishes.
+/// A generation counter invalidates stale timer callbacks when the cursor
+/// moves directly from one icon to another.
+fn update_dock_region(state: &Rc<AppState>, index: i32, hovered: bool) {
+    let generation = state.dock_hover_gen.get().wrapping_add(1);
+    state.dock_hover_gen.set(generation);
+    let Some(dock) = state.handles.borrow().dock else {
+        return;
+    };
+    if hovered {
+        let extras: Vec<_> = usize::try_from(index)
+            .ok()
+            .and_then(dock_hover_lobe)
+            .into_iter()
+            .collect();
+        window::set_rounded_region(dock, dock_card_rect(), &extras);
+        return;
+    }
+    let weak = Rc::downgrade(state);
+    slint::Timer::single_shot(Duration::from_millis(180), move || {
+        let Some(state) = weak.upgrade() else {
+            return;
+        };
+        if state.dock_hover_gen.get() != generation {
+            return;
+        }
+        let dock = state.handles.borrow().dock;
+        if let Some(dock) = dock {
+            window::set_rounded_region(dock, dock_card_rect(), &[]);
+        }
+    });
+}
+
+/// Windows raises every top-level window of the thread that owns the newly
+/// activated window. Since Settings lives in the same Slint thread as the
+/// full-screen wallpaper window, opening it used to hoist `WD Desktop` above
+/// ordinary application windows and hide them behind the wallpaper. Pushing
+/// the desktop layer back to the bottom keeps other apps visible around the
+/// Settings window.
+fn keep_desktop_below_windows(state: &AppState) {
+    let desktop = state.handles.borrow().desktop;
+    if let Some(desktop) = desktop {
+        window::send_to_bottom(desktop);
+    }
 }
 
 fn configure_popup(state: &Rc<AppState>, kind: PopupKind, hwnd: HWND) {
@@ -472,6 +523,7 @@ fn configure_popup(state: &Rc<AppState>, kind: PopupKind, hwnd: HWND) {
             window::set_topmost(hwnd, true);
             window::bring_to_front(hwnd);
             focus_launchpad_search(state);
+            keep_desktop_below_windows(state);
             state.handles.borrow_mut().launchpad = Some(hwnd);
         }
         PopupKind::Settings => {
@@ -481,6 +533,7 @@ fn configure_popup(state: &Rc<AppState>, kind: PopupKind, hwnd: HWND) {
             place_settings(hwnd);
             window::set_topmost(hwnd, false);
             window::bring_to_front(hwnd);
+            keep_desktop_below_windows(state);
             state.handles.borrow_mut().settings = Some(hwnd);
             info!("settings dark chrome installed");
         }
@@ -495,6 +548,7 @@ fn configure_popup(state: &Rc<AppState>, kind: PopupKind, hwnd: HWND) {
             place_apple_menu(hwnd);
             window::set_topmost(hwnd, true);
             window::bring_to_front(hwnd);
+            keep_desktop_below_windows(state);
             info!(key, acrylic, "apple menu acrylic glass applied");
             state.handles.borrow_mut().apple = Some(hwnd);
         }
@@ -542,6 +596,7 @@ fn open_launchpad(state: &Rc<AppState>) {
         place_launchpad(hwnd);
         window::set_topmost(hwnd, true);
         window::bring_to_front(hwnd);
+        keep_desktop_below_windows(state);
         focus_launchpad_search(state);
     } else {
         schedule_popup_chrome(state, PopupKind::Launchpad, 0);
@@ -578,6 +633,7 @@ fn open_settings(state: &Rc<AppState>, page: i32) {
         place_settings(hwnd);
         window::set_topmost(hwnd, false);
         window::bring_to_front(hwnd);
+        keep_desktop_below_windows(state);
     } else {
         schedule_popup_chrome(state, PopupKind::Settings, 0);
     }
@@ -602,6 +658,7 @@ fn show_apple_menu(state: &Rc<AppState>) {
         place_apple_menu(hwnd);
         window::set_topmost(hwnd, true);
         window::bring_to_front(hwnd);
+        keep_desktop_below_windows(state);
     } else {
         schedule_popup_chrome(state, PopupKind::Apple, 0);
     }
@@ -718,6 +775,14 @@ pub fn wire_callbacks(state: &Rc<AppState>) {
     }
 
     // ---- Dock ------------------------------------------------------------
+    {
+        let weak = Rc::downgrade(state);
+        state.dock.on_hover_changed(move |index, hovered| {
+            if let Some(state) = weak.upgrade() {
+                update_dock_region(&state, index, hovered);
+            }
+        });
+    }
     {
         let weak = Rc::downgrade(state);
         state.dock.on_launchpad_clicked(move || {
@@ -1059,20 +1124,21 @@ fn pump_chrome(state: Rc<AppState>, attempt: u32) {
 
 /// Position and decorate the desktop, menu bar and Dock windows.
 fn apply_chrome(state: &AppState, first_pass: bool) {
-    let handles = state.handles.borrow();
-    let (Some(desktop), Some(menubar), Some(dock)) =
-        (handles.desktop, handles.menubar, handles.dock)
-    else {
-        return;
+    let (desktop, menubar, dock) = {
+        let handles = state.handles.borrow();
+        match (handles.desktop, handles.menubar, handles.dock) {
+            (Some(desktop), Some(menubar), Some(dock)) => (desktop, menubar, dock),
+            _ => return,
+        }
     };
     let (_, _, screen_w, screen_h) = window::screen_rect();
     let menu_h = window::to_physical(30.0);
-    let dock_window_h = window::to_physical(122.0);
+    let dock_window_h = window::to_physical(142.0);
     let dock_window_w = window::to_physical(493.0);
     // Maximized third-party windows should end at the Dock card's top edge.
     // The hidden Explorer taskbar may still reserve work-area space, so
     // compute how much extra bottom strip we actually need to reserve
-    // (window height 122 - card y 30 = 92 logical px above the screen bottom).
+    // (window height 142 - card y 50 = 92 logical px above the screen bottom).
     let desired_work_bottom = screen_h - window::to_physical(92.0);
 
     if first_pass {
@@ -1117,7 +1183,7 @@ fn apply_chrome(state: &AppState, first_pass: bool) {
     if first_pass {
         let glass_key = window::enable_glass_key(dock);
         let blur = window::enable_blur_behind(dock);
-        window::set_rounded_region(dock, dock_card_rect(), &dock_tooltip_bubbles());
+        window::set_rounded_region(dock, dock_card_rect(), &[]);
         window::install_shell_hook(dock, 0, 0);
         let current_bottom = window::work_area().3;
         let dock_reserve = (current_bottom - desired_work_bottom).max(0);
@@ -1135,6 +1201,38 @@ fn apply_chrome(state: &AppState, first_pass: bool) {
         );
     }
     window::set_topmost(dock, true);
+
+    // Topmost per-pixel-alpha tint veils: kept directly below the menu bar and
+    // Dock in the topmost band so they stay visible above ordinary windows
+    // dragged under the chrome. Created once, then re-anchored on every pass.
+    if first_pass {
+        let menu_veil = veil::create_menu_veil(0, 0, screen_w, menu_h);
+        let card = dock_card_rect();
+        let dock_veil =
+            veil::create_dock_veil(dock_x + card.0, dock_y + card.1, card.2, card.3, card.4);
+        if let Some(v) = menu_veil {
+            veil::place_below(v, menubar);
+        }
+        if let Some(v) = dock_veil {
+            veil::place_below(v, dock);
+        }
+        info!(
+            menu_veil = menu_veil.is_some(),
+            dock_veil = dock_veil.is_some(),
+            "topmost glass veils installed"
+        );
+        let mut handles = state.handles.borrow_mut();
+        handles.menu_veil = menu_veil;
+        handles.dock_veil = dock_veil;
+    } else {
+        let handles = state.handles.borrow();
+        if let Some(v) = handles.menu_veil {
+            veil::place_below(v, menubar);
+        }
+        if let Some(v) = handles.dock_veil {
+            veil::place_below(v, dock);
+        }
+    }
 }
 
 /// Restore the native taskbar / work area before the event loop exits.
@@ -1145,6 +1243,12 @@ pub fn shutdown(state: &AppState) {
     }
     if let Some(dock) = handles.dock {
         app_platform::appbar::remove(dock);
+    }
+    if let Some(menu_veil) = handles.menu_veil {
+        veil::destroy(menu_veil);
+    }
+    if let Some(dock_veil) = handles.dock_veil {
+        veil::destroy(dock_veil);
     }
     if state.taskbar_hidden.get() {
         app_platform::taskbar::set_taskbar_visible(true);
