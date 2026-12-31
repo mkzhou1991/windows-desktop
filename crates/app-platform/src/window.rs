@@ -1,107 +1,252 @@
-//! Window integration for the frameless macOS-style window:
-//! - locate the HWND created by Slint/winit
-//! - apply DWM rounded corners / dark mode / best-effort backdrop material
-//! - subclass the window procedure for caption dragging and resize borders
+//! Window helpers for the multi-window Slint desktop shell.
+//!
+//! Every Slint window has a unique title (`WD MenuBar`, `WD Dock`, ...).
+//! After `show()` we locate its HWND by title and apply Win32-only behaviour:
+//! tool-window style (no taskbar button), topmost/bottom placement, chroma-key
+//! transparency, DWM rounded corners, caption dragging and single-instance
+//! activation forwarding.
 
-// `HWND` is an opaque OS handle, not a dereferenceable Rust pointer. All Win32
-// calls are kept inside `unsafe` blocks at the FFI boundary.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, EnumWindows, GetClientRect, GetWindow, GetWindowLongPtrW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, PostMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, GWLP_WNDPROC, GW_OWNER, HTBOTTOM,
-    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT,
-    HTTOPRIGHT, SW_RESTORE, SW_SHOW, WM_NCHITTEST, WNDPROC,
+    BringWindowToTop, CallWindowProcW, DefWindowProcW, FindWindowW, GetClientRect,
+    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowThreadProcessId,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
+    SystemParametersInfoW, GWLP_WNDPROC, GWL_EXSTYLE, HTCAPTION, HWND_BOTTOM, HWND_NOTOPMOST,
+    HWND_TOPMOST, LWA_COLORKEY, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_NCHITTEST, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
 };
 
+use crate::mod_utils::wide;
 use crate::single_instance::activation_message;
 
-// DWM window attributes not all constants are re-exported by windows-sys.
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 const DWMWA_BORDER_COLOR: u32 = 34;
-const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
-
 const DWMWCP_ROUND: u32 = 2;
-const DWMSBT_MAINWINDOW: u32 = 2; // Mica
 const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
 
-/// Hit-test geometry in logical pixels (96 DPI), matching `ui/app.slint`.
-#[derive(Debug, Clone, Copy)]
-pub struct HitTestConfig {
-    pub titlebar_height: f32,
-    pub traffic_lights_width: f32,
-    pub resize_border: f32,
+/// Chroma-key color painted transparent by `SetLayeredWindowAttributes`.
+/// COLORREF layout is `0x00BBGGRR`; `#FF00FE` becomes `0x00FE00FF`.
+pub const CHROMA_KEY_COLORREF: u32 = 0x00FE_00FF;
+
+#[derive(Clone, Copy)]
+struct HookInfo {
+    previous: isize,
+    /// Height (physical pixels) of the draggable caption area; 0 disables.
+    drag_height: i32,
+    /// Left margin (physical pixels) reserved for interactive traffic lights.
+    drag_exclude_left: i32,
 }
 
-impl Default for HitTestConfig {
-    fn default() -> Self {
-        Self {
-            titlebar_height: 44.0,
-            traffic_lights_width: 92.0,
-            resize_border: 6.0,
+static HOOKS: OnceLock<Mutex<HashMap<isize, HookInfo>>> = OnceLock::new();
+static ACTIVATION_PENDING: AtomicBool = AtomicBool::new(false);
+
+fn hooks() -> &'static Mutex<HashMap<isize, HookInfo>> {
+    HOOKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Find a top-level window by its exact title (Slint window titles are unique
+/// per shell component, e.g. `WD Dock`).
+pub fn find_window_by_title(title: &str) -> Option<HWND> {
+    let title_w = wide(title);
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title_w.as_ptr());
+        if hwnd.is_null() {
+            None
+        } else {
+            Some(hwnd)
         }
     }
 }
 
-static HIT_TEST_CONFIG: OnceLock<Mutex<HitTestConfig>> = OnceLock::new();
-static PREVIOUS_WNDPROC: AtomicIsize = AtomicIsize::new(0);
-static FOUND_WINDOW: AtomicIsize = AtomicIsize::new(0);
-
-/// Find the first top-level, visible window owned by this process.
-pub fn find_current_process_window() -> Option<HWND> {
-    FOUND_WINDOW.store(0, Ordering::SeqCst);
-    unsafe {
-        EnumWindows(Some(enum_windows_proc), 0);
+/// Retry locating a window for up to `attempts` × 25 ms after `show()`
+/// (winit creates the native window asynchronously on its event loop).
+pub fn wait_for_window(title: &str, attempts: u32) -> Option<HWND> {
+    for _ in 0..attempts.max(1) {
+        if let Some(hwnd) = find_window_by_title(title) {
+            return Some(hwnd);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    let raw = FOUND_WINDOW.load(Ordering::SeqCst);
-    if raw == 0 {
-        None
-    } else {
-        Some(raw as HWND)
+    None
+}
+
+/// Opt the process into Per-Monitor V2 DPI awareness. Must be called before
+/// any window (or DPI-dependent query) is created. Failing because awareness
+/// was already set is harmless.
+pub fn enable_dpi_awareness() {
+    unsafe {
+        windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
     }
 }
 
-unsafe extern "system" fn enum_windows_proc(hwnd: HWND, _lparam: LPARAM) -> BOOL {
-    let mut pid: u32 = 0;
-    GetWindowThreadProcessId(hwnd, &mut pid);
-    if pid != GetCurrentProcessId() {
-        return 1;
+/// Primary monitor bounds `(x, y, width, height)` in physical pixels.
+pub fn screen_rect() -> (i32, i32, i32, i32) {
+    unsafe {
+        let w = GetSystemMetrics(SM_CXSCREEN);
+        let h = GetSystemMetrics(SM_CYSCREEN);
+        (0, 0, w, h)
     }
-    if IsWindowVisible(hwnd) == 0 {
-        return 1;
-    }
-    // Skip owned/tool windows; the Slint main window is unowned.
-    if !GetWindow(hwnd, GW_OWNER).is_null() {
-        return 1;
-    }
-    FOUND_WINDOW.store(hwnd as isize, Ordering::SeqCst);
-    0
 }
 
-/// Apply DWM effects. Every call is best-effort: unsupported attributes on
-/// older Windows versions simply return an error code that we ignore.
-pub fn apply_effects(hwnd: HWND, dark: bool, enable_backdrop: bool) {
+/// Primary monitor work area `(left, top, right, bottom)` in physical pixels.
+pub fn work_area() -> (i32, i32, i32, i32) {
     unsafe {
-        let dark_value: i32 = if dark { 1 } else { 0 };
+        let mut rect = RECT::default();
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rect as *mut RECT as *mut c_void, 0) != 0
+        {
+            (rect.left, rect.top, rect.right, rect.bottom)
+        } else {
+            let (_, _, w, h) = screen_rect();
+            (0, 0, w, h)
+        }
+    }
+}
+
+/// System DPI scale (1.0 at 96 DPI, 2.0 at 200%).
+pub fn dpi_scale() -> f32 {
+    unsafe {
+        let dpi = GetDpiForSystem();
+        if dpi == 0 {
+            1.0
+        } else {
+            dpi as f32 / 96.0
+        }
+    }
+}
+
+/// Convert a logical pixel value (96 DPI) to physical pixels.
+pub fn to_physical(logical: f32) -> i32 {
+    (logical * dpi_scale()).round() as i32
+}
+
+/// Move and resize a window without activating it or changing its Z-order.
+pub fn place_window(hwnd: HWND, x: i32, y: i32, width: i32, height: i32) -> bool {
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            x,
+            y,
+            width,
+            height,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        ) != 0
+    }
+}
+
+/// Move a window without resizing or activating it.
+pub fn move_window(hwnd: HWND, x: i32, y: i32) -> bool {
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            x,
+            y,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
+        ) != 0
+    }
+}
+
+/// Center a window of the given physical size in the primary work area.
+pub fn center_on_screen(hwnd: HWND, width: i32, height: i32) {
+    let (left, top, right, bottom) = work_area();
+    let x = left + ((right - left - width) / 2).max(0);
+    let y = top + ((bottom - top - height) / 2).max(0);
+    place_window(hwnd, x, y, width, height);
+}
+
+/// Set or clear the topmost flag.
+pub fn set_topmost(hwnd: HWND, topmost: bool) {
+    unsafe {
+        let insert_after = if topmost {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
+        let _ = SetWindowPos(
+            hwnd,
+            insert_after,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Push a window to the bottom of the Z-order without activating it.
+pub fn send_to_bottom(hwnd: HWND) {
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_BOTTOM,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Hide the window from the Windows taskbar and Alt+Tab switcher.
+pub fn make_tool_window(hwnd: HWND) {
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let ex = ex | WS_EX_TOOLWINDOW;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+    }
+}
+
+/// Prevent a window from taking foreground focus when clicked.
+pub fn set_no_activate(hwnd: HWND) {
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let ex = ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+    }
+}
+
+/// Enable chroma-key transparency: pixels of `CHROMA_KEY_COLORREF` become
+/// fully transparent and click-through.
+pub fn enable_color_key(hwnd: HWND) -> bool {
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let ex = ex | WS_EX_TOOLWINDOW | WS_EX_LAYERED;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+        SetLayeredWindowAttributes(hwnd, CHROMA_KEY_COLORREF, 0, LWA_COLORKEY) != 0
+    }
+}
+
+/// Dark-mode title hint + rounded corners + borderless DWM frame for the
+/// settings window.
+pub fn apply_dark_rounded(hwnd: HWND) {
+    unsafe {
+        let dark: i32 = 1;
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark_value as *const i32 as *const c_void,
+            &dark as *const i32 as *const c_void,
             std::mem::size_of::<i32>() as u32,
         );
-
         let corner: u32 = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -109,7 +254,6 @@ pub fn apply_effects(hwnd: HWND, dark: bool, enable_backdrop: bool) {
             &corner as *const u32 as *const c_void,
             std::mem::size_of::<u32>() as u32,
         );
-
         let border: u32 = DWMWA_COLOR_NONE;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -117,155 +261,125 @@ pub fn apply_effects(hwnd: HWND, dark: bool, enable_backdrop: bool) {
             &border as *const u32 as *const c_void,
             std::mem::size_of::<u32>() as u32,
         );
-
-        let backdrop: u32 = if enable_backdrop {
-            DWMSBT_MAINWINDOW
-        } else {
-            1 // DWMSBT_NONE
-        };
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            &backdrop as *const u32 as *const c_void,
-            std::mem::size_of::<u32>() as u32,
-        );
     }
 }
 
-/// Update just the dark-mode caption/border hint (e.g. on theme switches).
-pub fn set_dark_mode(hwnd: HWND, dark: bool) {
+/// Bring a window to the foreground using the AttachThreadInput technique
+/// (required because Windows blocks background processes from stealing focus).
+pub fn bring_to_front(hwnd: HWND) {
     unsafe {
-        let dark_value: i32 = if dark { 1 } else { 0 };
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark_value as *const i32 as *const c_void,
-            std::mem::size_of::<i32>() as u32,
-        );
+        let foreground = GetForegroundWindow();
+        let foreground_thread = if foreground.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(foreground, std::ptr::null_mut())
+        };
+        let current_thread = GetCurrentThreadId();
+        let attached = foreground_thread != 0
+            && foreground_thread != current_thread
+            && AttachThreadInput(current_thread, foreground_thread, 1) != 0;
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        if attached {
+            AttachThreadInput(current_thread, foreground_thread, 0);
+        }
     }
 }
 
-/// Install the hit-test/caption subclass on the Slint window.
-pub fn install_hit_test(hwnd: HWND, config: HitTestConfig) {
-    let cell = HIT_TEST_CONFIG.get_or_init(|| Mutex::new(config));
-    if let Ok(mut guard) = cell.lock() {
-        *guard = config;
+/// Install the shell subclass hook on a window. It forwards single-instance
+/// activation broadcasts to `take_activation_request()` and, when
+/// `drag_height` > 0, turns the top caption strip (excluding the left margin
+/// used by traffic lights) into a draggable caption.
+pub fn install_shell_hook(hwnd: HWND, drag_height: i32, drag_exclude_left: i32) {
+    let mut map = match hooks().lock() {
+        Ok(guard) => guard,
+        Err(_) => return,
+    };
+    let key = hwnd as isize;
+    if map.contains_key(&key) {
+        return;
     }
     unsafe {
         let previous = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
-        if previous != 0 {
-            PREVIOUS_WNDPROC.store(previous, Ordering::SeqCst);
-            let new_proc = subclass_wndproc as *const () as isize;
-            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, new_proc);
+        if previous == 0 {
+            return;
         }
+        map.insert(
+            key,
+            HookInfo {
+                previous,
+                drag_height,
+                drag_exclude_left,
+            },
+        );
+        let new_proc = shell_wndproc as *const () as isize;
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, new_proc);
     }
 }
 
-/// Bring the primary window back to the foreground (tray click / second
-/// instance activation).
-pub fn bring_to_front(hwnd: HWND) {
+/// Whether another process asked this shell to activate (single instance).
+pub fn take_activation_request() -> bool {
+    ACTIVATION_PENDING.swap(false, Ordering::SeqCst)
+}
+
+/// Whether a window is currently visible.
+pub fn is_visible(hwnd: HWND) -> bool {
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) != 0 }
+}
+
+/// Client-area size of a window in physical pixels.
+pub fn client_size(hwnd: HWND) -> (i32, i32) {
     unsafe {
-        if IsIconic(hwnd) != 0 {
-            ShowWindow(hwnd, SW_RESTORE);
-        } else {
-            ShowWindow(hwnd, SW_SHOW);
+        let mut rect = RECT::default();
+        if GetClientRect(hwnd, &mut rect) == 0 {
+            return (0, 0);
         }
-        SetForegroundWindow(hwnd);
+        (rect.right - rect.left, rect.bottom - rect.top)
     }
 }
 
-/// Ask the window to come back via the registered activation message. Used
-/// from tray callbacks that may run on the UI thread.
-pub fn request_activate(hwnd: HWND) {
-    unsafe {
-        PostMessageW(hwnd, activation_message(), 0, 0);
-    }
-}
-
-unsafe extern "system" fn subclass_wndproc(
+unsafe extern "system" fn shell_wndproc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_NCHITTEST {
-        if let Some(hit) = compute_hit_test(hwnd, lparam) {
-            return hit as LRESULT;
-        }
-    }
-
     let activate_msg = activation_message();
     if activate_msg != 0 && msg == activate_msg {
-        bring_to_front(hwnd);
+        ACTIVATION_PENDING.store(true, Ordering::SeqCst);
         return 0;
     }
 
-    let previous = PREVIOUS_WNDPROC.load(Ordering::SeqCst);
-    if previous != 0 {
-        // SAFETY: `previous` is the WNDPROC pointer returned by GetWindowLongPtrW.
-        let previous_proc: WNDPROC = std::mem::transmute(previous);
-        return CallWindowProcW(previous_proc, hwnd, msg, wparam, lparam);
-    }
-    DefWindowProcW(hwnd, msg, wparam, lparam)
-}
+    let info = hooks()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&(hwnd as isize)).copied());
 
-unsafe fn compute_hit_test(hwnd: HWND, lparam: LPARAM) -> Option<u32> {
-    let config = HIT_TEST_CONFIG
-        .get()
-        .and_then(|cell| cell.lock().ok().map(|g| *g))
-        .unwrap_or_default();
-
-    // Screen coordinates encoded in lparam's low/high words.
-    let screen_x = (lparam & 0xFFFF) as i16 as i32;
-    let screen_y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-    let mut pt = POINT {
-        x: screen_x,
-        y: screen_y,
-    };
-    if ScreenToClient(hwnd, &mut pt) == 0 {
-        return None;
-    }
-    let mut rect = RECT::default();
-    if GetClientRect(hwnd, &mut rect) == 0 {
-        return None;
-    }
-    let width = rect.right - rect.left;
-    let height = rect.bottom - rect.top;
-
-    let dpi = GetDpiForWindow(hwnd);
-    let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
-
-    let maximized = IsZoomed(hwnd) != 0;
-    if !maximized {
-        let border = (config.resize_border * scale).round() as i32;
-        let left = pt.x < border;
-        let right = pt.x >= width - border;
-        let top = pt.y < border;
-        let bottom = pt.y >= height - border;
-        let hit = match (left, right, top, bottom) {
-            (true, _, true, _) => Some(HTTOPLEFT),
-            (_, true, true, _) => Some(HTTOPRIGHT),
-            (true, _, _, true) => Some(HTBOTTOMLEFT),
-            (_, true, _, true) => Some(HTBOTTOMRIGHT),
-            (true, _, _, _) => Some(HTLEFT),
-            (_, true, _, _) => Some(HTRIGHT),
-            (_, _, true, _) => Some(HTTOP),
-            (_, _, _, true) => Some(HTBOTTOM),
-            _ => None,
-        };
-        if hit.is_some() {
-            return hit;
+    if msg == WM_NCHITTEST {
+        if let Some(info) = info {
+            if info.drag_height > 0 {
+                let screen_x = (lparam & 0xFFFF) as i16 as i32;
+                let screen_y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                let mut pt = POINT {
+                    x: screen_x,
+                    y: screen_y,
+                };
+                if ScreenToClient(hwnd, &mut pt) != 0
+                    && pt.y >= 0
+                    && pt.y < info.drag_height
+                    && pt.x >= info.drag_exclude_left
+                {
+                    return HTCAPTION as LRESULT;
+                }
+            }
         }
     }
 
-    // Titlebar area: caption drag, except the traffic-light buttons on the left.
-    let titlebar_h = (config.titlebar_height * scale).round() as i32;
-    let lights_w = (config.traffic_lights_width * scale).round() as i32;
-    if pt.y >= 0 && pt.y < titlebar_h && pt.x >= lights_w {
-        return Some(HTCAPTION);
+    if let Some(info) = info {
+        if info.previous != 0 {
+            let previous_proc: WNDPROC = std::mem::transmute(info.previous);
+            return CallWindowProcW(previous_proc, hwnd, msg, wparam, lparam);
+        }
     }
-
-    // Let Slint/winit handle the rest (including client-area controls).
-    let _ = HTCLIENT;
-    None
+    DefWindowProcW(hwnd, msg, wparam, lparam)
 }

@@ -5,8 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Windows platform integration for windows-desktop"
+description = "Win32 desktop-shell integration for windows-desktop"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
-tauri-winrt-notification.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
