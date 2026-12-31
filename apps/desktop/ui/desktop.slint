@@ -59,6 +59,26 @@ export component DesktopWindow inherits Window {
         variant: root.wallpaper;
     }
 
+    // Frosted-glass vibrancy veils drawn on the wallpaper exactly behind the
+    // transparent menu bar and Dock card windows. Those windows reveal this
+    // layer through their rounded regions, so the glass shows a tinted,
+    // milky-dark version of the wallpaper instead of a bare cut-out.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 30px;
+        background: @linear-gradient(180deg, #0A0A180F 0%, #0A0A1829 100%);
+    }
+    Rectangle {
+        x: (root.width - 493px) / 2 + 18px;
+        y: root.height - 92px;
+        width: 457px;
+        height: 86px;
+        border-radius: 26px;
+        background: @linear-gradient(180deg, #0A0A1612 0%, #0A0A162E 55%, #06060E45 100%);
+    }
+
     // Clicking empty desktop space dismisses transient popups.
     TouchArea {
         clicked => { root.desktop-clicked(); }

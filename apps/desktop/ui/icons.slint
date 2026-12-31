@@ -7,34 +7,27 @@ export component AppleLogo inherits Rectangle {
     in property <color> tint: #F5F5F7;
     background: transparent;
 
+    // Single silhouette path: the right-hand contour curves inward to form
+    // the classic bite, so no opaque "mask" circle is needed over glass.
     Path {
         x: 0;
-        y: parent.height * 0.2;
+        y: parent.height * 0.18;
         width: 100%;
-        height: 80%;
+        height: 82%;
         viewbox-width: 24;
         viewbox-height: 24;
         fill: root.tint;
-        commands: "M 12 21 C 10 21 9 22 8 22 C 4 22 1 18 1 12 C 1 7 4 5 7 5 C 9 5 10.5 6 12 6 C 13.5 6 15 5 17 5 C 20 5 23 7 23 12 C 23 18 20 22 16 22 C 15 22 14 21 12 21 Z";
+        commands: "M 12 21.8 C 10.4 21.8 9.8 22.8 8.2 22.8 C 4.6 22.8 1 18.8 1 12.6 C 1 7.2 4.2 4.8 7.2 4.8 C 9.2 4.8 10.6 6 12 6 C 13.4 6 14.8 4.8 16.8 4.8 C 18.8 4.8 20.7 6.1 22.2 8.5 C 21.1 9.1 20.2 10.3 20.2 11.8 C 20.2 13.4 21.2 14.7 22.7 15.4 C 21.3 19.4 18.4 22.8 15.8 22.8 C 14.2 22.8 13.6 21.8 12 21.8 Z";
     }
     Path {
-        x: parent.width * 0.42;
+        x: parent.width * 0.44;
         y: 0;
-        width: parent.width * 0.46;
-        height: parent.height * 0.4;
+        width: parent.width * 0.42;
+        height: parent.height * 0.36;
         viewbox-width: 12;
         viewbox-height: 12;
         fill: root.tint;
         commands: "M 2 9 C 2 4 5 1 10 0 C 10.5 5 7 8.5 2 9 Z";
-    }
-    // The classic bite.
-    Rectangle {
-        x: parent.width * 0.72;
-        y: parent.height * 0.4;
-        width: parent.width * 0.38;
-        height: parent.width * 0.38;
-        border-radius: 9999px;
-        background: Theme.menubar-bg;
     }
 }
 

@@ -1,20 +1,17 @@
-// Bottom Dock window. The window itself is full-width and uses the chroma-key
-// background (#FF00FE) which Win32 turns transparent + click-through; only the
-// rounded dock card in the center is visible.
+// Bottom macOS-style Dock: a single floating frosted-glass card.
 //
-// Card geometry is exact so the icon row is perfectly centered:
-//   width  = 14 + 6*58 + 8*6 + 1(separator) + 14 = 425px
-//   height = 80px, item 72px centered vertically (4px top/bottom)
+// The native window is 493x122 logical px (centered at the bottom of the
+// screen). The Slint window is black-keyed and the DWM acrylic backdrop fills
+// the keyed pixels, so the card is real blurred wallpaper/app content rather
+// than a painted gradient. Win32 clips the window to a rounded region (card,
+// optionally unioned with the hover tooltip bubble).
+//
+// Geometry (logical px):
+//   card     x=18 y=30 w=457 h=86 radius=26  -> 12 margin + 6*64 + 6*8 + 1 + 12
+//   items    64x78 centered on the card       -> icon 52, hover 64
+//   centers  [44, 116, 188, 260, 341, 413] relative to card (symmetric)
 
 import { Theme } from "theme.slint";
-import {
-    LaunchpadIcon,
-    FinderIcon,
-    BrowserIcon,
-    TerminalIcon,
-    SettingsIcon,
-    TrashIcon,
-} from "icons.slint";
 
 component DockItem inherits Rectangle {
     in property <int> icon-kind: 0;
@@ -22,22 +19,25 @@ component DockItem inherits Rectangle {
     in property <bool> running: false;
     property <bool> hovered: ta.has-hover;
     callback clicked();
+    callback hovered-changed(bool);
 
-    width: 58px;
-    height: 72px;
+    width: 64px;
+    height: 78px;
     background: transparent;
 
-    // macOS-style name bubble shown above the icon on hover. It floats just
-    // above the magnified icon without overlapping it.
+    changed hovered => { root.hovered-changed(root.hovered); }
+
+    // macOS tooltip: floats above the icon, fully inside the dock window so
+    // the dynamic rounded window region can expose it above the glass card.
     Rectangle {
         x: (parent.width - self.width) / 2;
-        y: root.hovered ? -18px : -8px;
-        width: label-text.preferred-width + 18px;
+        y: root.hovered ? -22px : -10px;
+        width: label-text.preferred-width + 20px;
         height: 24px;
         border-radius: 8px;
-        background: #1C1C1EF2;
+        background: #1C1C24;
         border-width: 1px;
-        border-color: #FFFFFF33;
+        border-color: #686878;
         opacity: root.hovered ? 1 : 0;
         animate opacity { duration: 120ms; easing: ease-out; }
         animate y { duration: 120ms; easing: ease-out; }
@@ -55,29 +55,28 @@ component DockItem inherits Rectangle {
         }
     }
 
-    // Icon tile: magnifies and lifts on hover. All icons are square and
-    // centered horizontally; the visual center stays fixed while magnifying.
+    // Icon tile: magnifies and lifts on hover, keeping its horizontal center.
     Rectangle {
         x: (parent.width - self.width) / 2;
-        y: root.hovered ? 8px : 16px;
-        width: root.hovered ? Theme.dock-icon-hover-size : Theme.dock-icon-size;
+        y: root.hovered ? 6px : 14px;
+        width: root.hovered ? 64px : 52px;
         height: self.width;
         background: transparent;
-        animate y, width, height { duration: 120ms; easing: ease-out; }
+        animate y, width, height { duration: 140ms; easing: ease-out; }
 
-        if root.icon-kind == 0 : LaunchpadIcon { }
-        if root.icon-kind == 1 : FinderIcon { }
-        if root.icon-kind == 2 : BrowserIcon { }
-        if root.icon-kind == 3 : TerminalIcon { }
-        if root.icon-kind == 4 : SettingsIcon { }
-        if root.icon-kind == 5 : TrashIcon { }
+        if root.icon-kind == 0 : Image { width: 100%; height: 100%; source: @image-url("assets/launchpad.png"); image-fit: contain; }
+        if root.icon-kind == 1 : Image { width: 100%; height: 100%; source: @image-url("assets/finder.png"); image-fit: contain; }
+        if root.icon-kind == 2 : Image { width: 100%; height: 100%; source: @image-url("assets/browser.png"); image-fit: contain; }
+        if root.icon-kind == 3 : Image { width: 100%; height: 100%; source: @image-url("assets/terminal.png"); image-fit: contain; }
+        if root.icon-kind == 4 : Image { width: 100%; height: 100%; source: @image-url("assets/settings.png"); image-fit: contain; }
+        if root.icon-kind == 5 : Image { width: 100%; height: 100%; source: @image-url("assets/trash.png"); image-fit: contain; }
     }
 
     // Running indicator dot, centered under the icon.
     Rectangle {
         visible: root.running;
         x: (parent.width - self.width) / 2;
-        y: 68px;
+        y: 73px;
         width: 4px;
         height: 4px;
         border-radius: 9999px;
@@ -94,7 +93,8 @@ export component DockWindow inherits Window {
     title: "WD Dock";
     no-frame: true;
     always-on-top: true;
-    background: Theme.chroma-key;
+    // Black is the transparency key; DWM acrylic fills keyed pixels.
+    background: #000000;
     default-font-family: Theme.font;
 
     in property <bool> finder-running: true;
@@ -107,33 +107,38 @@ export component DockWindow inherits Window {
     callback terminal-clicked();
     callback settings-clicked();
     callback trash-clicked();
+    // (item index, hovered) -> bridge updates the rounded window region.
+    callback hover-changed(int, bool);
 
     Rectangle {
         x: 0;
         y: 0;
         width: 100%;
         height: 100%;
-        background: Theme.chroma-key;
+        background: transparent;
 
+        // Glass card: background stays transparent so the acrylic blur shows
+        // through; only opaque specular edges are painted on top.
         Rectangle {
-            x: (parent.width - self.width) / 2;
-            y: parent.height - self.height - 6px;
-            width: 425px;
-            height: Theme.dock-card-height;
-            border-radius: 24px;
-            background: @linear-gradient(180deg, #3F3F46F7 0%, #29292EF7 100%);
+            x: 18px;
+            y: 30px;
+            width: 457px;
+            height: 86px;
+            border-radius: 26px;
+            background: transparent;
             border-width: 1px;
-            border-color: #FFFFFF4D;
+            border-color: #6C6C7C;
             clip: false;
 
-            // Soft top highlight inside the glass card.
+            // Specular top edge just inside the rim (opaque, no alpha blending
+            // against the black key).
             Rectangle {
-                x: 18px;
+                x: 16px;
                 y: 1px;
-                width: parent.width - 36px;
+                width: parent.width - 32px;
                 height: 1px;
                 border-radius: 9999px;
-                background: #FFFFFF33;
+                background: #8E8EA0;
             }
 
             HorizontalLayout {
@@ -141,8 +146,8 @@ export component DockWindow inherits Window {
                 y: 0;
                 width: 100%;
                 height: 100%;
-                padding-left: 14px;
-                padding-right: 14px;
+                padding-left: 12px;
+                padding-right: 12px;
                 spacing: 8px;
                 alignment: center;
                 cross-axis-alignment: center;
@@ -151,39 +156,45 @@ export component DockWindow inherits Window {
                     icon-kind: 0;
                     label: "启动台";
                     clicked => { root.launchpad-clicked(); }
+                    hovered-changed(hovered) => { root.hover-changed(0, hovered); }
                 }
                 DockItem {
                     icon-kind: 1;
                     label: "访达";
                     running: root.finder-running;
                     clicked => { root.finder-clicked(); }
+                    hovered-changed(hovered) => { root.hover-changed(1, hovered); }
                 }
                 DockItem {
                     icon-kind: 2;
                     label: "浏览器";
                     running: root.browser-running;
                     clicked => { root.browser-clicked(); }
+                    hovered-changed(hovered) => { root.hover-changed(2, hovered); }
                 }
                 DockItem {
                     icon-kind: 3;
                     label: "终端";
                     running: root.terminal-running;
                     clicked => { root.terminal-clicked(); }
+                    hovered-changed(hovered) => { root.hover-changed(3, hovered); }
                 }
                 Rectangle {
                     width: 1px;
-                    height: 44px;
-                    background: #FFFFFF40;
+                    height: 48px;
+                    background: #6A6A7A;
                 }
                 DockItem {
                     icon-kind: 4;
                     label: "系统设置";
                     clicked => { root.settings-clicked(); }
+                    hovered-changed(hovered) => { root.hover-changed(4, hovered); }
                 }
                 DockItem {
                     icon-kind: 5;
                     label: "废纸篓";
                     clicked => { root.trash-clicked(); }
+                    hovered-changed(hovered) => { root.hover-changed(5, hovered); }
                 }
             }
         }

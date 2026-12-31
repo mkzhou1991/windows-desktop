@@ -423,9 +423,45 @@ fn place_apple_menu(hwnd: HWND) {
         hwnd,
         window::to_physical(10.0),
         window::to_physical(30.0),
-        window::to_physical(236.0),
-        window::to_physical(148.0),
+        window::to_physical(224.0),
+        window::to_physical(138.0),
     );
+}
+
+/// Geometry of the floating glass Dock card inside its 493x122 window.
+fn dock_card_rect() -> (i32, i32, i32, i32, i32) {
+    (
+        window::to_physical(18.0),
+        window::to_physical(30.0),
+        window::to_physical(457.0),
+        window::to_physical(86.0),
+        window::to_physical(26.0),
+    )
+}
+
+/// Clip the Dock window to the rounded glass card, unioned with the hover
+/// tooltip bubble when the pointer is over one of the icons.
+fn update_dock_region(state: &AppState, index: i32, hovered: bool) {
+    let Some(hwnd) = state.handles.borrow().dock else {
+        return;
+    };
+    let bubble = if hovered && (0..6).contains(&index) {
+        // Window-space centers of the six icon slots (card x=18 + slot center).
+        let centers = [62.0_f32, 134.0, 206.0, 278.0, 359.0, 431.0];
+        let widths = [68.0_f32, 46.0, 57.0, 46.0, 68.0, 57.0];
+        let center = centers[index as usize];
+        let width = widths[index as usize];
+        Some((
+            window::to_physical(center - width / 2.0),
+            window::to_physical(11.0),
+            window::to_physical(width),
+            window::to_physical(26.0),
+            window::to_physical(9.0),
+        ))
+    } else {
+        None
+    };
+    window::set_rounded_region(hwnd, dock_card_rect(), bubble);
 }
 
 fn configure_popup(state: &Rc<AppState>, kind: PopupKind, hwnd: HWND) {
@@ -441,7 +477,6 @@ fn configure_popup(state: &Rc<AppState>, kind: PopupKind, hwnd: HWND) {
             state.handles.borrow_mut().launchpad = Some(hwnd);
         }
         PopupKind::Settings => {
-            info!("settings chrome installed");
             window::make_tool_window(hwnd);
             window::apply_dark_rounded(hwnd);
             window::install_shell_hook(hwnd, window::to_physical(52.0), window::to_physical(84.0));
@@ -449,15 +484,20 @@ fn configure_popup(state: &Rc<AppState>, kind: PopupKind, hwnd: HWND) {
             window::set_topmost(hwnd, false);
             window::bring_to_front(hwnd);
             state.handles.borrow_mut().settings = Some(hwnd);
+            info!("settings dark chrome installed");
         }
         PopupKind::Apple => {
+            // The window is exactly card-sized (224x138): acrylic fills it edge
+            // to edge as a dark frosted backdrop, and DWM rounds its corners.
             window::make_tool_window(hwnd);
-            let key = window::enable_color_key(hwnd);
+            let key = window::enable_glass_key(hwnd);
+            let acrylic = window::enable_acrylic(hwnd, 0xE8202028);
+            window::apply_dark_rounded(hwnd);
             window::install_shell_hook(hwnd, 0, 0);
             place_apple_menu(hwnd);
             window::set_topmost(hwnd, true);
             window::bring_to_front(hwnd);
-            info!(key, "apple menu layered");
+            info!(key, acrylic, "apple menu acrylic glass applied");
             state.handles.borrow_mut().apple = Some(hwnd);
         }
     }
@@ -731,6 +771,14 @@ pub fn wire_callbacks(state: &Rc<AppState>) {
             if let Some(state) = weak.upgrade() {
                 hide_apple_menu(&state);
                 log_launch(launch::open_recycle_bin(), "open_recycle_bin");
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(state);
+        state.dock.on_hover_changed(move |index, hovered| {
+            if let Some(state) = weak.upgrade() {
+                update_dock_region(&state, index, hovered);
             }
         });
     }
@@ -1030,11 +1078,13 @@ fn apply_chrome(state: &AppState, first_pass: bool) {
     };
     let (_, _, screen_w, screen_h) = window::screen_rect();
     let menu_h = window::to_physical(30.0);
-    let dock_window_h = window::to_physical(104.0);
+    let dock_window_h = window::to_physical(122.0);
+    let dock_window_w = window::to_physical(493.0);
     // Maximized third-party windows should end at the Dock card's top edge.
     // The hidden Explorer taskbar may still reserve work-area space, so
-    // compute how much extra bottom strip we actually need to reserve.
-    let desired_work_bottom = screen_h - window::to_physical(84.0);
+    // compute how much extra bottom strip we actually need to reserve
+    // (window height 122 - card y 30 = 92 logical px above the screen bottom).
+    let desired_work_bottom = screen_h - window::to_physical(92.0);
 
     if first_pass {
         let write = state.config.borrow().hide_taskbar;
@@ -1053,20 +1103,32 @@ fn apply_chrome(state: &AppState, first_pass: bool) {
         window::install_shell_hook(desktop, 0, 0);
     }
 
-    // Menu bar: full width, 30 logical px tall, topmost.
+    // Menu bar: full width, 30 logical px tall, topmost frosted glass.
     window::make_tool_window(menubar);
     window::place_window(menubar, 0, 0, screen_w, menu_h);
     window::set_topmost(menubar, true);
     if first_pass {
+        let glass_key = window::enable_glass_key(menubar);
+        let blur = window::enable_blur_behind(menubar);
         window::install_shell_hook(menubar, 0, 0);
         let reserved = app_platform::appbar::reserve_top(menubar, menu_h);
-        info!(reserved, height = menu_h, "menu bar appbar reserved");
+        info!(
+            reserved,
+            height = menu_h,
+            glass_key,
+            blur,
+            "menu bar glass appbar reserved"
+        );
     }
 
-    // Dock: full-width bottom strip with chroma-key transparency, topmost.
-    window::place_window(dock, 0, screen_h - dock_window_h, screen_w, dock_window_h);
+    // Dock: centered floating glass card with black-key + DWM acrylic blur.
+    let dock_x = (screen_w - dock_window_w) / 2;
+    let dock_y = screen_h - dock_window_h;
+    window::place_window(dock, dock_x, dock_y, dock_window_w, dock_window_h);
     if first_pass {
-        let key = window::enable_color_key(dock);
+        let glass_key = window::enable_glass_key(dock);
+        let blur = window::enable_blur_behind(dock);
+        window::set_rounded_region(dock, dock_card_rect(), None);
         window::install_shell_hook(dock, 0, 0);
         let current_bottom = window::work_area().3;
         let dock_reserve = (current_bottom - desired_work_bottom).max(0);
@@ -1076,10 +1138,11 @@ fn apply_chrome(state: &AppState, first_pass: bool) {
             false
         };
         info!(
-            key,
+            glass_key,
+            blur,
             reserved,
             height = dock_reserve,
-            "dock layered + appbar reserved"
+            "dock blur glass + appbar reserved"
         );
     }
     window::set_topmost(dock, true);

@@ -15,7 +15,7 @@ component MenuTitle inherits Rectangle {
     width: label-text.preferred-width + 20px;
     height: 24px;
     border-radius: 5px;
-    background: ta.has-hover ? #FFFFFF26 : transparent;
+    background: ta.has-hover ? #4A4A58 : transparent;
 
     label-text := Text {
         x: 0;
@@ -39,7 +39,8 @@ export component MenuBarWindow inherits Window {
     title: "WD MenuBar";
     no-frame: true;
     always-on-top: true;
-    background: Theme.menubar-bg;
+    // Black key + DWM acrylic gives a translucent frosted-glass menu bar.
+    background: #000000;
     default-font-family: Theme.font;
 
     in property <string> active-app: "访达";
@@ -57,7 +58,7 @@ export component MenuBarWindow inherits Window {
     Rectangle {
         width: 100%;
         height: 100%;
-        background: @linear-gradient(180deg, #2B2B2E 0%, #242427 100%);
+        background: transparent;
 
         HorizontalLayout {
             x: 0;
@@ -74,7 +75,7 @@ export component MenuBarWindow inherits Window {
                 width: 30px;
                 height: 24px;
                 border-radius: 5px;
-                background: apple-ta.has-hover ? #FFFFFF26 : transparent;
+                background: apple-ta.has-hover ? #4A4A58 : transparent;
                 AppleLogo {
                     x: 7px;
                     y: 3px;
@@ -112,7 +113,7 @@ export component MenuBarWindow inherits Window {
                 width: 24px;
                 height: 24px;
                 border-radius: 5px;
-                background: wifi-ta.has-hover ? #FFFFFF26 : transparent;
+                background: wifi-ta.has-hover ? #4A4A58 : transparent;
                 WifiGlyph {
                     x: 3px;
                     y: 4.5px;
@@ -137,7 +138,7 @@ export component MenuBarWindow inherits Window {
                 width: 24px;
                 height: 24px;
                 border-radius: 5px;
-                background: search-ta.has-hover ? #FFFFFF26 : transparent;
+                background: search-ta.has-hover ? #4A4A58 : transparent;
                 SearchGlyph {
                     x: 4px;
                     y: 4px;
@@ -153,7 +154,7 @@ export component MenuBarWindow inherits Window {
                 width: 28px;
                 height: 24px;
                 border-radius: 5px;
-                background: cc-ta.has-hover ? #FFFFFF26 : transparent;
+                background: cc-ta.has-hover ? #4A4A58 : transparent;
                 ControlCenterGlyph {
                     x: 6px;
                     y: 3px;
@@ -189,7 +190,7 @@ export component MenuBarWindow inherits Window {
             y: parent.height - 1px;
             width: parent.width;
             height: 1px;
-            background: #FFFFFF33;
+            background: #3F3F4C;
         }
     }
 }

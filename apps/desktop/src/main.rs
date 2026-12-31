@@ -89,7 +89,7 @@ fn main() -> anyhow::Result<()> {
         .window()
         .set_size(slint::LogicalSize::new(logical_w, 30.0));
     dock.window()
-        .set_size(slint::LogicalSize::new(logical_w, 104.0));
+        .set_size(slint::LogicalSize::new(493.0, 122.0));
     launchpad
         .window()
         .set_size(slint::LogicalSize::new(logical_w, logical_h));
@@ -98,7 +98,7 @@ fn main() -> anyhow::Result<()> {
         .set_size(slint::LogicalSize::new(720.0, 500.0));
     apple_menu
         .window()
-        .set_size(slint::LogicalSize::new(236.0, 148.0));
+        .set_size(slint::LogicalSize::new(224.0, 138.0));
 
     let state = Rc::new(bridge::AppState::new(
         bridge::ShellWindows {

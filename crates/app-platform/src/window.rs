@@ -14,8 +14,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmEnableBlurBehindWindow, DwmSetWindowAttribute, DWM_BB_ENABLE, DWM_BLURBEHIND,
+};
+use windows_sys::Win32::Graphics::Gdi::{
+    CombineRgn, CreateRoundRectRgn, DeleteObject, ScreenToClient, SetWindowRgn, RGN_OR,
+};
 use windows_sys::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId, OpenProcess,
     QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -44,6 +48,53 @@ const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
 /// Chroma-key color painted transparent by `SetLayeredWindowAttributes`.
 /// COLORREF layout is `0x00BBGGRR`; `#FF00FE` becomes `0x00FE00FF`.
 pub const CHROMA_KEY_COLORREF: u32 = 0x00FE_00FF;
+
+/// Black key used by frosted-glass surfaces. Anti-aliased text/icon edges blend
+/// against black instead of magenta (invisible dark fringe on dark glass), and
+/// the keyed pixels let the DWM acrylic backdrop show through.
+pub const GLASS_KEY_COLORREF: u32 = 0x0000_0000;
+
+const WCA_ACCENT_POLICY: i32 = 19;
+const ACCENT_DISABLED: i32 = 0;
+const ACCENT_ENABLE_ACRYLICBLURBEHIND: i32 = 4;
+
+#[repr(C)]
+struct AccentPolicy {
+    accent_state: i32,
+    accent_flags: i32,
+    gradient_color: u32,
+    animation_id: i32,
+}
+
+#[repr(C)]
+struct WindowCompositionAttribData {
+    attrib: i32,
+    pv_data: *mut c_void,
+    cb_data: usize,
+}
+
+type SetWindowCompositionAttributeFn =
+    unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
+
+fn set_window_composition_attribute_fn() -> Option<SetWindowCompositionAttributeFn> {
+    static FN: OnceLock<Option<SetWindowCompositionAttributeFn>> = OnceLock::new();
+    *FN.get_or_init(|| unsafe {
+        let module_name = wide("user32.dll");
+        let module =
+            windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(module_name.as_ptr());
+        if module.is_null() {
+            return None;
+        }
+        let proc = windows_sys::Win32::System::LibraryLoader::GetProcAddress(
+            module,
+            c"SetWindowCompositionAttribute".as_ptr() as *const u8,
+        )?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            SetWindowCompositionAttributeFn,
+        >(proc))
+    })
+}
 
 #[derive(Clone, Copy)]
 struct HookInfo {
@@ -237,6 +288,111 @@ pub fn enable_color_key(hwnd: HWND) -> bool {
         let ex = ex | WS_EX_TOOLWINDOW | WS_EX_LAYERED;
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
         SetLayeredWindowAttributes(hwnd, CHROMA_KEY_COLORREF, 0, LWA_COLORKEY) != 0
+    }
+}
+
+/// Enable black-key transparency for frosted-glass windows. Must be applied
+/// together with [`enable_blur_behind`] and [`set_rounded_region`] so the
+/// keyed pixels reveal the blurred desktop clipped to the card shape.
+pub fn enable_glass_key(hwnd: HWND) -> bool {
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let ex = ex | WS_EX_TOOLWINDOW | WS_EX_LAYERED;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+        SetLayeredWindowAttributes(hwnd, GLASS_KEY_COLORREF, 0, LWA_COLORKEY) != 0
+    }
+}
+
+/// Apply a DWM acrylic (frosted-glass blur + tint) backdrop to a frameless
+/// window sized exactly like its rounded card. `tint_argb` uses familiar
+/// `0xAARRGGBB` ordering and is converted to the native `0xAABBGGRR` format
+/// expected by `ACCENT_POLICY`.
+///
+/// Acrylic fills the whole window rectangle, so callers must keep the window
+/// at card size and round it with [`apply_dark_rounded`] (DWM corner
+/// preference) instead of `SetWindowRgn`.
+pub fn enable_acrylic(hwnd: HWND, tint_argb: u32) -> bool {
+    let alpha = (tint_argb >> 24) & 0xFF;
+    let red = (tint_argb >> 16) & 0xFF;
+    let green = (tint_argb >> 8) & 0xFF;
+    let blue = tint_argb & 0xFF;
+    let native_abgr = (alpha << 24) | (blue << 16) | (green << 8) | red;
+    let mut policy = AccentPolicy {
+        accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
+        accent_flags: 2,
+        gradient_color: native_abgr,
+        animation_id: 0,
+    };
+    let mut data = WindowCompositionAttribData {
+        attrib: WCA_ACCENT_POLICY,
+        pv_data: &mut policy as *mut AccentPolicy as *mut c_void,
+        cb_data: std::mem::size_of::<AccentPolicy>(),
+    };
+    let Some(function) = set_window_composition_attribute_fn() else {
+        return false;
+    };
+    unsafe { function(hwnd, &mut data) != 0 }
+}
+
+/// Replace the DWM acrylic accent with the classic DWM blur-behind backdrop.
+///
+/// The Win11 acrylic accent (`ACCENT_ENABLE_ACRYLICBLURBEHIND`) paints a
+/// rectangular slab over the whole window and ignores `SetWindowRgn`, which
+/// destroys custom 26 px card corners. Disabling the accent and enabling
+/// `DwmEnableBlurBehindWindow` instead keeps the window's rounded region
+/// clip while still letting the desktop show through as frosted glass.
+pub fn enable_blur_behind(hwnd: HWND) -> bool {
+    if let Some(function) = set_window_composition_attribute_fn() {
+        let mut policy = AccentPolicy {
+            accent_state: ACCENT_DISABLED,
+            accent_flags: 0,
+            gradient_color: 0,
+            animation_id: 0,
+        };
+        let mut data = WindowCompositionAttribData {
+            attrib: WCA_ACCENT_POLICY,
+            pv_data: &mut policy as *mut AccentPolicy as *mut c_void,
+            cb_data: std::mem::size_of::<AccentPolicy>(),
+        };
+        unsafe {
+            function(hwnd, &mut data);
+        }
+    }
+    let blur = DWM_BLURBEHIND {
+        dwFlags: DWM_BB_ENABLE,
+        fEnable: 1,
+        hRgnBlur: std::ptr::null_mut(),
+        fTransitionOnMaximized: 0,
+    };
+    // DWM functions return HRESULTs: 0 (S_OK) means the backdrop was enabled.
+    unsafe { DwmEnableBlurBehindWindow(hwnd, &blur) == 0 }
+}
+
+/// Clip a borderless window to a rounded card, optionally unioned with a
+/// rounded popup bubble (all rectangles are physical window coordinates:
+/// `(x, y, width, height, corner_radius)`).
+pub fn set_rounded_region(
+    hwnd: HWND,
+    card: (i32, i32, i32, i32, i32),
+    bubble: Option<(i32, i32, i32, i32, i32)>,
+) {
+    let (x, y, width, height, radius) = card;
+    unsafe {
+        let region =
+            CreateRoundRectRgn(x, y, x + width + 1, y + height + 1, radius * 2, radius * 2);
+        if region.is_null() {
+            return;
+        }
+        if let Some((bx, by, bw, bh, br)) = bubble {
+            let extra = CreateRoundRectRgn(bx, by, bx + bw + 1, by + bh + 1, br * 2, br * 2);
+            if !extra.is_null() {
+                CombineRgn(region, region, extra, RGN_OR);
+                DeleteObject(extra);
+            }
+        }
+        if SetWindowRgn(hwnd, region, 1) == 0 {
+            DeleteObject(region);
+        }
     }
 }
 
