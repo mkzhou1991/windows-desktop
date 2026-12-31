@@ -13,19 +13,23 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
-use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows_sys::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId, OpenProcess,
+    QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CallWindowProcW, DefWindowProcW, FindWindowW, GetClientRect,
-    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowThreadProcessId, IsZoomed,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, GWLP_WNDPROC, GWL_EXSTYLE, HTCAPTION, HWND_BOTTOM, HWND_NOTOPMOST,
-    HWND_TOPMOST, LWA_COLORKEY, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WM_NCHITTEST,
-    WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextW,
+    GetWindowThreadProcessId, IsZoomed, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, GWLP_WNDPROC, GWL_EXSTYLE,
+    HTCAPTION, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, LWA_COLORKEY, SM_CXSCREEN, SM_CYSCREEN,
+    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, WM_NCHITTEST, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
 };
 
 use crate::mod_utils::wide;
@@ -334,6 +338,52 @@ pub fn foreground_window() -> Option<HWND> {
         None
     } else {
         Some(hwnd)
+    }
+}
+
+/// Foreground application process information (ignores this shell's own
+/// windows so transient menus/settings do not clobber the active app).
+#[derive(Debug, Clone)]
+pub struct ForegroundApp {
+    /// Lower-case executable stem without extension, e.g. `msedge`.
+    pub exe_stem: String,
+    pub title: String,
+}
+
+pub fn foreground_app_info() -> Option<ForegroundApp> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 || pid == GetCurrentProcessId() {
+            return None;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut path_buf = [0u16; 520];
+        let mut path_len = path_buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, 0, path_buf.as_mut_ptr(), &mut path_len) != 0;
+        CloseHandle(process);
+        if !ok {
+            return None;
+        }
+        let path = String::from_utf16_lossy(&path_buf[..path_len as usize]);
+        let exe_stem = std::path::Path::new(&path)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_lowercase())?;
+        let mut title_buf = [0u16; 256];
+        let title_len = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+        let title = if title_len > 0 {
+            String::from_utf16_lossy(&title_buf[..title_len as usize])
+        } else {
+            String::new()
+        };
+        Some(ForegroundApp { exe_stem, title })
     }
 }
 

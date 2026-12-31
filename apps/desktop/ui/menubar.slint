@@ -1,21 +1,31 @@
 // Top macOS-style menu bar (30 logical px tall, always on top, full width).
+//
+// Every row item shares the same 24px height and 13px font metric so the
+// Apple logo, active application name, menus and right-hand status cluster all
+// sit on one optical baseline.
 
 import { Theme } from "theme.slint";
 import { AppleLogo, WifiGlyph, BatteryGlyph, SearchGlyph, ControlCenterGlyph } from "icons.slint";
 
 component MenuTitle inherits Rectangle {
     in property <string> label;
+    in property <bool> bold: false;
     callback clicked();
 
-    width: 46px;
-    height: 22px;
+    width: label-text.preferred-width + 20px;
+    height: 24px;
     border-radius: 5px;
     background: ta.has-hover ? #FFFFFF26 : transparent;
 
-    Text {
+    label-text := Text {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
         text: root.label;
         color: Theme.text-primary;
         font-size: 13px;
+        font-weight: root.bold ? 700 : 400;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -32,6 +42,8 @@ export component MenuBarWindow inherits Window {
     background: Theme.menubar-bg;
     default-font-family: Theme.font;
 
+    in property <string> active-app: "访达";
+    in property <[string]> menu-titles: ["文件", "编辑", "显示", "前往", "窗口", "帮助"];
     in property <string> clock-text: "00:00";
     in property <string> date-text: "1月1日 周一";
     in property <bool> charging: false;
@@ -54,8 +66,7 @@ export component MenuBarWindow inherits Window {
             height: parent.height;
             padding-left: 8px;
             padding-right: 12px;
-            spacing: 4px;
-            alignment: start;
+            spacing: 2px;
             cross-axis-alignment: center;
 
             // Apple menu button
@@ -76,25 +87,17 @@ export component MenuBarWindow inherits Window {
                 }
             }
 
-            // Active application name
-            Text {
-                text: "访达";
-                color: Theme.text-primary;
-                font-size: 13px;
-                font-weight: 700;
-                vertical-alignment: center;
-                width: 40px;
+            // Active application name (follows foreground window)
+            MenuTitle {
+                label: root.active-app;
+                bold: true;
+                clicked => { root.menu-item-clicked(root.active-app); }
             }
 
-            // Application menus
-            HorizontalLayout {
-                height: 100%;
-                spacing: 2px;
-                alignment: center;
-                for title[idx] in ["文件", "编辑", "显示", "前往", "窗口", "帮助"] : MenuTitle {
-                    label: title;
-                    clicked => { root.menu-item-clicked(title); }
-                }
+            // Application menus for the active application
+            for title[idx] in root.menu-titles : MenuTitle {
+                label: title;
+                clicked => { root.menu-item-clicked(title); }
             }
 
             // Flexible spacer pushes status items to the right edge.
@@ -103,7 +106,8 @@ export component MenuBarWindow inherits Window {
                 background: transparent;
             }
 
-            // Right status area
+            // Right status area — all glyphs share the same 24px row and are
+            // centered inside their hit targets.
             Rectangle {
                 width: 24px;
                 height: 24px;
@@ -111,7 +115,7 @@ export component MenuBarWindow inherits Window {
                 background: wifi-ta.has-hover ? #FFFFFF26 : transparent;
                 WifiGlyph {
                     x: 3px;
-                    y: 5px;
+                    y: 4.5px;
                     width: 18px;
                     height: 15px;
                 }
@@ -121,7 +125,7 @@ export component MenuBarWindow inherits Window {
                 width: 30px;
                 height: 24px;
                 BatteryGlyph {
-                    x: 1px;
+                    x: 2px;
                     y: 4px;
                     width: 26px;
                     height: 16px;
@@ -166,6 +170,7 @@ export component MenuBarWindow inherits Window {
                 text: root.date-text;
                 color: Theme.text-primary;
                 font-size: 12px;
+                height: 24px;
                 vertical-alignment: center;
             }
             Text {
@@ -173,6 +178,7 @@ export component MenuBarWindow inherits Window {
                 color: Theme.text-primary;
                 font-size: 12px;
                 font-weight: 600;
+                height: 24px;
                 vertical-alignment: center;
             }
         }

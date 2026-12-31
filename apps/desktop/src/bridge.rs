@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use app_core::app_menu::{profile_for_process, AppMenuProfile};
 use app_core::catalog::{is_noise_name, normalize_catalog, AppEntry};
 use app_core::config::{ShellConfig, Wallpaper};
 use app_core::launchpad::{row_len, search_rows, AppTile};
@@ -138,6 +139,7 @@ pub struct AppState {
     pub settings_open: Cell<bool>,
     pub apple_open: Cell<bool>,
     pub last_clock: RefCell<String>,
+    pub last_active_key: RefCell<String>,
     pub last_running_check: RefCell<Instant>,
     pub taskbar_hidden: Cell<bool>,
     pub timer: RefCell<Option<slint::Timer>>,
@@ -171,6 +173,7 @@ impl AppState {
             settings_open: Cell::new(false),
             apple_open: Cell::new(false),
             last_clock: RefCell::new(String::new()),
+            last_active_key: RefCell::new(String::new()),
             last_running_check: RefCell::new(Instant::now() - Duration::from_secs(10)),
             taskbar_hidden: Cell::new(false),
             timer: RefCell::new(None),
@@ -221,6 +224,7 @@ pub fn init_ui(state: &Rc<AppState>) {
     state.settings.set_version(env!("CARGO_PKG_VERSION").into());
     refresh_settings(state, Some(0));
     update_clock(state, true);
+    update_active_app(state, true);
     update_running_indicators(state, true);
 }
 
@@ -249,6 +253,47 @@ fn update_clock(state: &AppState, force: bool) {
         *last = key;
         state.menubar.set_clock_text(time.into());
         state.menubar.set_date_text(date.into());
+    }
+}
+
+fn apply_app_profile(state: &AppState, profile: &AppMenuProfile) {
+    state.menubar.set_active_app(profile.name.clone().into());
+    let menus: Vec<slint::SharedString> = profile
+        .menus
+        .iter()
+        .map(|title| slint::SharedString::from(*title))
+        .collect();
+    state
+        .menubar
+        .set_menu_titles(slint::ModelRc::new(slint::VecModel::from(menus)));
+}
+
+/// Track the foreground application and update the top menu bar with its name
+/// and top-level menus. Shell-owned foreground windows (menus, settings,
+/// launchpad) are ignored so transient UI does not reset the active app.
+fn update_active_app(state: &AppState, force: bool) {
+    if let Some(app) = window::foreground_app_info() {
+        let key = format!("{}|{}", app.exe_stem, app.title);
+        {
+            let mut last = state.last_active_key.borrow_mut();
+            if !force && *last == key {
+                return;
+            }
+            *last = key;
+        }
+        let profile = profile_for_process(&app.exe_stem, &app.title);
+        apply_app_profile(state, &profile);
+        info!(
+            exe = %app.exe_stem,
+            app = %profile.name,
+            force,
+            "active application menu applied"
+        );
+    } else if force {
+        // Default to Finder (the Windows desktop shell) on startup.
+        let profile = profile_for_process("explorer", "");
+        apply_app_profile(state, &profile);
+        *state.last_active_key.borrow_mut() = "explorer|".to_string();
     }
 }
 
@@ -885,6 +930,7 @@ pub fn start_timers(state: &Rc<AppState>) {
                 open_launchpad(&state);
             }
             update_clock(&state, false);
+            update_active_app(&state, false);
             update_running_indicators(&state, false);
             // Absorb newly extracted icons; refresh the open Launchpad grid.
             let fresh_icons = {
