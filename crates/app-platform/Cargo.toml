@@ -1,0 +1,13 @@
+[package]
+name = "app-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Windows platform integration for windows-desktop"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+tray-icon.workspace = true
+tauri-winrt-notification.workspace = true
