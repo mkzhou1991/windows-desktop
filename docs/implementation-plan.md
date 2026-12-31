@@ -171,7 +171,8 @@ Win32/系统 ──► app-platform ──► bridge.rs（Rust 状态 + Slint �
 
 ### 6.3 apps/desktop
 
-- 启动顺序：日志 → 单实例 → Slint 后端选择（默认 software）→ 加载配置 → 创建全部窗口并显示 → 定位/设置窗口属性/挂接 Win32 特性 → 隐藏任务栏 + AppBar 预留 → 启动台/设置/Apple 菜单初始隐藏 → 启动定时器 → 事件循环。
+- 启动顺序：日志 → 单实例 → Slint 后端选择（默认 software）→ 加载配置与开始菜单目录 → 创建全部 Slint 组件（仅显示桌面层 / 菜单栏 / Dock）→ 后台线程预提取图标 → 定位三个常驻窗口并挂接 Win32 特性 → 隐藏任务栏 + 按需 AppBar 预留 → 启动 200 ms 定时器 → 事件循环。启动台 / 系统设置 / Apple 菜单在首次打开时 `show()` 并按标题定位套用 Win32 样式。
+- 图标预加载：`IconPreloader` 在后台线程调用 `SHGetFileInfoW` 提取 RGBA，UI 线程在定时器中吸收为 `slint::Image` 并刷新打开中的启动台。
 - 退出清理：移除 AppBar → 恢复任务栏 →（窗口随进程退出销毁）。
 
 ## 7. 迭代计划与提交记录
@@ -186,6 +187,15 @@ Win32/系统 ──► app-platform ──► bridge.rs（Rust 状态 + Slint �
 | M5 | 验证与性能报告 | `docs: 补充桌面壳性能与验证报告` |
 
 每个阶段独立提交并推送到 `origin/main`；提交前执行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。
+
+### 实现备注（M3 / M4 实测记录）
+
+- **Slint 八位颜色格式是 `#RRGGBBAA`，不是 `#AARRGGBB`**：透明度必须写在末尾（如 `#FFFFFF26` 表示 15% 白、`#0A84FF3D` 表示 24% 蓝）。按 ARGB 书写会被解析成不透明青色/亮色，菜单栏悬停、Dock 描边、启动台搜索框均受影响。
+- **壁纸**：采用「多层线性渐变底色 + 若干超大子矩形内的 `@radial-gradient(circle, ...)` 光斑」，渐变在矩形边缘前衰减到 alpha=0，无需模糊滤镜即可得到 macOS 风格柔光渐变，软件光栅下无硬边。
+- **弹窗窗口按需显示**：Launchpad / 系统设置 / Apple 菜单在启动时只创建 Slint 组件不 `show()`，首次打开后再显示，并由 25 ms 定时轮询按标题找到 HWND 后套用 Win32 样式（色键透明、置顶、圆角、可拖动标题区）。避免启动时弹窗抢焦或闪烁。
+- **启动台图标性能**：`SHGetFileInfoW` 每个快捷方式约 10–25 ms，若在打开启动台时同步加载 96 个应用会卡 2.4 s。现改为启动后在后台线程预提取 RGBA，UI 线程定时吸收并转换为 `slint::Image`，图标未就绪时先显示彩色首字磁贴；实测预加载完成后打开启动台重建模型 `elapsed_ms=0`。
+- **AppBar 工作区**：隐藏 `Shell_TrayWnd` 后其原 AppBar 预留不会释放（约 48 逻辑 px），Dock 的底部保留高度按 `当前工作区底边 - (屏幕高 - Dock 卡片上沿)` 动态计算（2880×1800@2x 实测仅需 72 物理 px），最大化窗口底边正好贴齐 Dock 卡片上沿。
+- **渲染坐标**：Slint 软件渲染下全屏 Launchpad 采用不透明窗口；Dock 与 Apple 菜单采用色键 `#FF00FE` + `WS_EX_LAYERED`；系统设置窗口使用 Win32 子类化实现顶部 52 逻辑 px（左侧 84 px 交通灯除外）可拖动。
 
 ## 8. 风险与应对
 

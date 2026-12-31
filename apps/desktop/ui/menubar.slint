@@ -10,7 +10,7 @@ component MenuTitle inherits Rectangle {
     width: 46px;
     height: 22px;
     border-radius: 5px;
-    background: ta.has-hover ? #26FFFFFF : transparent;
+    background: ta.has-hover ? #FFFFFF26 : transparent;
 
     Text {
         text: root.label;
@@ -55,14 +55,15 @@ export component MenuBarWindow inherits Window {
             padding-left: 8px;
             padding-right: 12px;
             spacing: 4px;
-            alignment: center;
+            alignment: start;
+            cross-axis-alignment: center;
 
             // Apple menu button
             Rectangle {
                 width: 30px;
                 height: 24px;
                 border-radius: 5px;
-                background: apple-ta.has-hover ? #26FFFFFF : transparent;
+                background: apple-ta.has-hover ? #FFFFFF26 : transparent;
                 AppleLogo {
                     x: 7px;
                     y: 3px;
@@ -107,7 +108,7 @@ export component MenuBarWindow inherits Window {
                 width: 24px;
                 height: 24px;
                 border-radius: 5px;
-                background: wifi-ta.has-hover ? #26FFFFFF : transparent;
+                background: wifi-ta.has-hover ? #FFFFFF26 : transparent;
                 WifiGlyph {
                     x: 3px;
                     y: 5px;
@@ -132,7 +133,7 @@ export component MenuBarWindow inherits Window {
                 width: 24px;
                 height: 24px;
                 border-radius: 5px;
-                background: search-ta.has-hover ? #26FFFFFF : transparent;
+                background: search-ta.has-hover ? #FFFFFF26 : transparent;
                 SearchGlyph {
                     x: 4px;
                     y: 4px;
@@ -148,7 +149,7 @@ export component MenuBarWindow inherits Window {
                 width: 28px;
                 height: 24px;
                 border-radius: 5px;
-                background: cc-ta.has-hover ? #26FFFFFF : transparent;
+                background: cc-ta.has-hover ? #FFFFFF26 : transparent;
                 ControlCenterGlyph {
                     x: 6px;
                     y: 3px;
@@ -182,7 +183,7 @@ export component MenuBarWindow inherits Window {
             y: parent.height - 1px;
             width: parent.width;
             height: 1px;
-            background: #33FFFFFF;
+            background: #FFFFFF33;
         }
     }
 }

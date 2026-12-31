@@ -20,12 +20,12 @@ use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadI
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CallWindowProcW, DefWindowProcW, FindWindowW, GetClientRect,
-    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowThreadProcessId,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
+    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowThreadProcessId, IsZoomed,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     SystemParametersInfoW, GWLP_WNDPROC, GWL_EXSTYLE, HTCAPTION, HWND_BOTTOM, HWND_NOTOPMOST,
     HWND_TOPMOST, LWA_COLORKEY, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_NCHITTEST, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WM_NCHITTEST,
+    WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use crate::mod_utils::wide;
@@ -325,6 +325,34 @@ pub fn take_activation_request() -> bool {
 /// Whether a window is currently visible.
 pub fn is_visible(hwnd: HWND) -> bool {
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) != 0 }
+}
+
+/// Handle of the current foreground window, if any.
+pub fn foreground_window() -> Option<HWND> {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_null() {
+        None
+    } else {
+        Some(hwnd)
+    }
+}
+
+/// Minimize a window to the taskbar.
+pub fn minimize_window(hwnd: HWND) {
+    unsafe {
+        ShowWindow(hwnd, SW_MINIMIZE);
+    }
+}
+
+/// Toggle a window between maximized and restored.
+pub fn toggle_maximize(hwnd: HWND) {
+    unsafe {
+        if IsZoomed(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd, SW_MAXIMIZE);
+        }
+    }
 }
 
 /// Client-area size of a window in physical pixels.

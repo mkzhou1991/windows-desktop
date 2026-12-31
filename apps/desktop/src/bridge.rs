@@ -1,31 +1,142 @@
 //! Slint UI ↔ Rust state wiring for the desktop shell: callbacks, clock,
-//! process indicators, Win32 window chrome and timer ticks.
+//! process indicators, Launchpad catalog, System Settings, Apple menu, Win32
+//! window chrome and timer ticks.
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use app_core::catalog::{is_noise_name, normalize_catalog, AppEntry};
 use app_core::config::{ShellConfig, Wallpaper};
-use app_platform::{clock, launch, processes, window, HWND};
+use app_core::launchpad::{row_len, search_rows, AppTile};
+use app_platform::icons::IconRgba;
+use app_platform::{autostart, clock, icons, launch, processes, start_menu, system, window, HWND};
+use slint::ComponentHandle;
 use tracing::{info, warn};
 
-use crate::{DesktopWindow, DockWindow, MenuBarWindow};
+use crate::{
+    AppleMenuWindow, DesktopWindow, DockWindow, LaunchRow, LaunchTile, LaunchpadWindow,
+    MenuBarWindow, SettingsWindow,
+};
+
+const MAX_LAUNCHPAD_APPS: usize = 96;
+const REPO_URL: &str = "https://github.com/mkzhou1991/windows-desktop";
+
+/// All native Slint windows owned by the shell.
+pub struct ShellWindows {
+    pub desktop: DesktopWindow,
+    pub menubar: MenuBarWindow,
+    pub dock: DockWindow,
+    pub launchpad: LaunchpadWindow,
+    pub settings: SettingsWindow,
+    pub apple_menu: AppleMenuWindow,
+}
 
 #[derive(Default)]
 pub struct WindowHandles {
     pub desktop: Option<HWND>,
     pub menubar: Option<HWND>,
     pub dock: Option<HWND>,
+    pub launchpad: Option<HWND>,
+    pub settings: Option<HWND>,
+    pub apple: Option<HWND>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PopupKind {
+    Launchpad,
+    Settings,
+    Apple,
+}
+
+/// Background icon extractor. `SHGetFileInfoW` costs ~10-25 ms per shortcut,
+/// so icons are extracted off the UI thread at startup and drained into Slint
+/// `Image` handles on the UI thread as they become available.
+pub struct IconPreloader {
+    results: Mutex<HashMap<String, Option<IconRgba>>>,
+    requested: Mutex<HashSet<String>>,
+}
+
+impl IconPreloader {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            results: Mutex::new(HashMap::new()),
+            requested: Mutex::new(HashSet::new()),
+        })
+    }
+
+    fn request(self: &Arc<Self>, paths: Vec<String>) {
+        let fresh: Vec<String> = {
+            let Ok(mut requested) = self.requested.lock() else {
+                return;
+            };
+            paths
+                .into_iter()
+                .filter(|path| requested.insert(path.clone()))
+                .collect()
+        };
+        if fresh.is_empty() {
+            return;
+        }
+        let owner = Arc::clone(self);
+        std::thread::spawn(move || {
+            for path in fresh {
+                let rgba = icons::load_icon(&path);
+                if let Ok(mut results) = owner.results.lock() {
+                    results.insert(path, rgba);
+                }
+            }
+        });
+    }
+
+    /// Move finished extractions into the UI-side cache. Returns true when at
+    /// least one new entry was added.
+    fn drain(&self, cache: &mut HashMap<String, Option<slint::Image>>) -> bool {
+        let drained: Vec<(String, Option<IconRgba>)> = {
+            let Ok(mut results) = self.results.lock() else {
+                return false;
+            };
+            results.drain().collect()
+        };
+        if drained.is_empty() {
+            return false;
+        }
+        for (path, rgba) in drained {
+            cache.insert(path, rgba.map(rgba_to_image));
+        }
+        true
+    }
+}
+
+fn rgba_to_image(rgba: IconRgba) -> slint::Image {
+    let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+        &rgba.rgba,
+        rgba.width,
+        rgba.height,
+    );
+    slint::Image::from_rgba8(buffer)
 }
 
 pub struct AppState {
     pub desktop: DesktopWindow,
     pub menubar: MenuBarWindow,
     pub dock: DockWindow,
+    pub launchpad: LaunchpadWindow,
+    pub settings: SettingsWindow,
+    pub apple_menu: AppleMenuWindow,
     pub config: RefCell<ShellConfig>,
     pub config_path: PathBuf,
     pub handles: RefCell<WindowHandles>,
+    pub catalog: RefCell<Vec<AppEntry>>,
+    pub icon_cache: RefCell<HashMap<String, Option<slint::Image>>>,
+    pub icon_preloader: RefCell<Arc<IconPreloader>>,
+    pub launchpad_query: RefCell<String>,
+    pub launchpad_open: Cell<bool>,
+    pub settings_open: Cell<bool>,
+    pub apple_open: Cell<bool>,
     pub last_clock: RefCell<String>,
     pub last_running_check: RefCell<Instant>,
     pub taskbar_hidden: Cell<bool>,
@@ -35,19 +146,30 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(
-        desktop: DesktopWindow,
-        menubar: MenuBarWindow,
-        dock: DockWindow,
+        windows: ShellWindows,
         config: ShellConfig,
         config_path: PathBuf,
+        catalog: Vec<AppEntry>,
     ) -> Self {
+        let preloader = IconPreloader::new();
+        preloader.request(catalog.iter().map(|entry| entry.path.clone()).collect());
         Self {
-            desktop,
-            menubar,
-            dock,
+            desktop: windows.desktop,
+            menubar: windows.menubar,
+            dock: windows.dock,
+            launchpad: windows.launchpad,
+            settings: windows.settings,
+            apple_menu: windows.apple_menu,
             config: RefCell::new(config),
             config_path,
             handles: RefCell::new(WindowHandles::default()),
+            catalog: RefCell::new(catalog),
+            icon_cache: RefCell::new(HashMap::new()),
+            icon_preloader: RefCell::new(preloader),
+            launchpad_query: RefCell::new(String::new()),
+            launchpad_open: Cell::new(false),
+            settings_open: Cell::new(false),
+            apple_open: Cell::new(false),
             last_clock: RefCell::new(String::new()),
             last_running_check: RefCell::new(Instant::now() - Duration::from_secs(10)),
             taskbar_hidden: Cell::new(false),
@@ -56,7 +178,6 @@ impl AppState {
         }
     }
 
-    #[allow(dead_code)] // wired to Settings in the next milestone
     pub fn save_config(&self) {
         let config = self.config.borrow().clone();
         if let Err(err) = config.save(&self.config_path) {
@@ -65,13 +186,59 @@ impl AppState {
     }
 }
 
+/// Scan the Start Menu, drop uninstallers/help noise, deduplicate and cap the
+/// catalog size used by the Launchpad.
+pub fn load_catalog() -> Vec<AppEntry> {
+    let raw: Vec<AppEntry> = start_menu::scan_start_menu()
+        .into_iter()
+        .map(|shortcut| AppEntry::new(shortcut.name, shortcut.path))
+        .filter(|entry| !is_noise_name(&entry.name))
+        .collect();
+    let mut catalog = normalize_catalog(raw);
+    catalog.truncate(MAX_LAUNCHPAD_APPS);
+    catalog
+}
+
+fn stats_text() -> String {
+    let stats = system::stats();
+    format!(
+        "{} · 系统内存占用 {}% · {} 线程",
+        system::format_bytes(stats.process_working_set_bytes),
+        stats.memory_load_percent,
+        stats.cpu_threads
+    )
+}
+
 /// Push persisted config and live state into the Slint windows.
-pub fn init_ui(state: &AppState) {
+pub fn init_ui(state: &Rc<AppState>) {
     let config = state.config.borrow().clone();
     state.desktop.set_wallpaper(config.wallpaper.id());
     state.desktop.set_show_icons(config.show_desktop_icons);
+    state.launchpad.set_wallpaper(config.wallpaper.id());
+    state
+        .launchpad
+        .set_app_count(state.catalog.borrow().len() as i32);
+    state.settings.set_version(env!("CARGO_PKG_VERSION").into());
+    refresh_settings(state, Some(0));
     update_clock(state, true);
     update_running_indicators(state, true);
+}
+
+fn refresh_settings(state: &AppState, page: Option<i32>) {
+    let config = state.config.borrow().clone();
+    if let Some(page) = page {
+        state.settings.set_page(page);
+    }
+    state.settings.set_wallpaper(config.wallpaper.id());
+    state.settings.set_hide_taskbar(config.hide_taskbar);
+    state
+        .settings
+        .set_show_desktop_icons(config.show_desktop_icons);
+    state.settings.set_autostart(autostart::is_enabled());
+    state
+        .settings
+        .set_app_count(state.catalog.borrow().len() as i32);
+    state.settings.set_stats_text(stats_text().into());
 }
 
 fn update_clock(state: &AppState, force: bool) {
@@ -106,6 +273,297 @@ fn log_launch(result: Result<(), String>, action: &str) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Launchpad catalog → Slint models
+// ---------------------------------------------------------------------------
+
+fn tile_to_ui(cell: &AppTile, cache: &HashMap<String, Option<slint::Image>>) -> LaunchTile {
+    if !cell.present {
+        return LaunchTile::default();
+    }
+    // Missing entries simply fall back to the colored monogram tile; the
+    // background preloader fills them in on a later timer tick.
+    let icon = cache.get(&cell.path).cloned().flatten();
+    let has_icon = icon.is_some();
+    LaunchTile {
+        present: true,
+        name: cell.name.clone().into(),
+        path: cell.path.clone().into(),
+        initials: cell.initials.clone().into(),
+        accent: i32::from(cell.accent),
+        has_icon,
+        icon: icon.unwrap_or_default(),
+    }
+}
+
+fn rebuild_launchpad(state: &AppState, query: &str) {
+    let started = Instant::now();
+    // Absorb any icons finished by the background worker right before building.
+    {
+        let mut cache = state.icon_cache.borrow_mut();
+        let preloader = state.icon_preloader.borrow().clone();
+        preloader.drain(&mut cache);
+    }
+    let rows = {
+        let catalog = state.catalog.borrow();
+        search_rows(&catalog, query)
+    };
+    let shown: usize = rows.iter().map(row_len).sum();
+    let cache = state.icon_cache.borrow();
+    let ui_rows: Vec<LaunchRow> = rows
+        .iter()
+        .map(|row| {
+            let [t0, t1, t2, t3, t4, t5]: [LaunchTile; 6] =
+                std::array::from_fn(|i| tile_to_ui(&row.cells[i], &cache));
+            LaunchRow {
+                t0,
+                t1,
+                t2,
+                t3,
+                t4,
+                t5,
+            }
+        })
+        .collect();
+    drop(cache);
+    state
+        .launchpad
+        .set_rows(slint::ModelRc::new(slint::VecModel::from(ui_rows)));
+    state.launchpad.set_app_count(shown as i32);
+    info!(
+        query,
+        shown,
+        rows = rows.len(),
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "launchpad model rebuilt"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Popup windows (Launchpad / Settings / Apple menu)
+// ---------------------------------------------------------------------------
+
+fn focus_launchpad_search(state: &Rc<AppState>) {
+    state.launchpad.invoke_focus_search();
+    // Winit delivers the activation/focus event asynchronously after our
+    // Win32 BringWindowToTop; focus the search box again once it settled.
+    let weak = Rc::downgrade(state);
+    slint::Timer::single_shot(Duration::from_millis(120), move || {
+        if let Some(state) = weak.upgrade() {
+            state.launchpad.invoke_focus_search();
+        }
+    });
+}
+
+fn place_launchpad(hwnd: HWND) {
+    let (_, _, screen_w, screen_h) = window::screen_rect();
+    window::place_window(hwnd, 0, 0, screen_w, screen_h);
+}
+
+fn place_settings(hwnd: HWND) {
+    let (_, _, screen_w, screen_h) = window::screen_rect();
+    let width = window::to_physical(720.0);
+    let height = window::to_physical(500.0);
+    window::place_window(
+        hwnd,
+        (screen_w - width) / 2,
+        (screen_h - height) / 2,
+        width,
+        height,
+    );
+}
+
+fn place_apple_menu(hwnd: HWND) {
+    window::place_window(
+        hwnd,
+        window::to_physical(10.0),
+        window::to_physical(30.0),
+        window::to_physical(236.0),
+        window::to_physical(148.0),
+    );
+}
+
+fn configure_popup(state: &Rc<AppState>, kind: PopupKind, hwnd: HWND) {
+    match kind {
+        PopupKind::Launchpad => {
+            info!("launchpad chrome installed");
+            window::make_tool_window(hwnd);
+            window::install_shell_hook(hwnd, 0, 0);
+            place_launchpad(hwnd);
+            window::set_topmost(hwnd, true);
+            window::bring_to_front(hwnd);
+            focus_launchpad_search(state);
+            state.handles.borrow_mut().launchpad = Some(hwnd);
+        }
+        PopupKind::Settings => {
+            info!("settings chrome installed");
+            window::make_tool_window(hwnd);
+            window::apply_dark_rounded(hwnd);
+            window::install_shell_hook(hwnd, window::to_physical(52.0), window::to_physical(84.0));
+            place_settings(hwnd);
+            window::set_topmost(hwnd, false);
+            window::bring_to_front(hwnd);
+            state.handles.borrow_mut().settings = Some(hwnd);
+        }
+        PopupKind::Apple => {
+            window::make_tool_window(hwnd);
+            let key = window::enable_color_key(hwnd);
+            window::install_shell_hook(hwnd, 0, 0);
+            place_apple_menu(hwnd);
+            window::set_topmost(hwnd, true);
+            window::bring_to_front(hwnd);
+            info!(key, "apple menu layered");
+            state.handles.borrow_mut().apple = Some(hwnd);
+        }
+    }
+}
+
+fn schedule_popup_chrome(state: &Rc<AppState>, kind: PopupKind, attempt: u32) {
+    let title = match kind {
+        PopupKind::Launchpad => "WD Launchpad",
+        PopupKind::Settings => "WD Settings",
+        PopupKind::Apple => "WD AppleMenu",
+    };
+    if let Some(hwnd) = window::find_window_by_title(title) {
+        configure_popup(state, kind, hwnd);
+        return;
+    }
+    if attempt < 160 {
+        let weak = Rc::downgrade(state);
+        slint::Timer::single_shot(Duration::from_millis(25), move || {
+            if let Some(state) = weak.upgrade() {
+                schedule_popup_chrome(&state, kind, attempt + 1);
+            }
+        });
+    } else {
+        warn!(?kind, "could not locate popup window for native chrome");
+    }
+}
+
+fn open_launchpad(state: &Rc<AppState>) {
+    hide_apple_menu(state);
+    let wallpaper = state.config.borrow().wallpaper;
+    state.launchpad.set_wallpaper(wallpaper.id());
+    state.launchpad.set_query("".into());
+    state.launchpad_query.replace(String::new());
+    rebuild_launchpad(state, "");
+    state.launchpad_open.set(true);
+    if let Err(err) = state.launchpad.show() {
+        warn!(%err, "failed to show launchpad");
+        state.launchpad_open.set(false);
+        return;
+    }
+    focus_launchpad_search(state);
+    let existing = state.handles.borrow().launchpad;
+    if let Some(hwnd) = existing {
+        place_launchpad(hwnd);
+        window::set_topmost(hwnd, true);
+        window::bring_to_front(hwnd);
+        focus_launchpad_search(state);
+    } else {
+        schedule_popup_chrome(state, PopupKind::Launchpad, 0);
+    }
+}
+
+fn close_launchpad(state: &AppState) {
+    if state.launchpad_open.replace(false) {
+        let _ = state.launchpad.hide();
+        info!("launchpad closed");
+    }
+}
+
+fn toggle_launchpad(state: &Rc<AppState>) {
+    if state.launchpad_open.get() {
+        close_launchpad(state);
+    } else {
+        open_launchpad(state);
+    }
+}
+
+fn open_settings(state: &Rc<AppState>, page: i32) {
+    hide_apple_menu(state);
+    close_launchpad(state);
+    refresh_settings(state, Some(page));
+    state.settings_open.set(true);
+    if let Err(err) = state.settings.show() {
+        warn!(%err, "failed to show settings");
+        state.settings_open.set(false);
+        return;
+    }
+    let existing = state.handles.borrow().settings;
+    if let Some(hwnd) = existing {
+        place_settings(hwnd);
+        window::set_topmost(hwnd, false);
+        window::bring_to_front(hwnd);
+    } else {
+        schedule_popup_chrome(state, PopupKind::Settings, 0);
+    }
+}
+
+fn close_settings(state: &AppState) {
+    if state.settings_open.replace(false) {
+        let _ = state.settings.hide();
+        info!("settings closed");
+    }
+}
+
+fn show_apple_menu(state: &Rc<AppState>) {
+    state.apple_open.set(true);
+    if let Err(err) = state.apple_menu.show() {
+        warn!(%err, "failed to show apple menu");
+        state.apple_open.set(false);
+        return;
+    }
+    let existing = state.handles.borrow().apple;
+    if let Some(hwnd) = existing {
+        place_apple_menu(hwnd);
+        window::set_topmost(hwnd, true);
+        window::bring_to_front(hwnd);
+    } else {
+        schedule_popup_chrome(state, PopupKind::Apple, 0);
+    }
+}
+
+fn hide_apple_menu(state: &AppState) {
+    if state.apple_open.replace(false) {
+        let _ = state.apple_menu.hide();
+    }
+}
+
+fn toggle_apple_menu(state: &Rc<AppState>) {
+    if state.apple_open.get() {
+        hide_apple_menu(state);
+    } else {
+        show_apple_menu(state);
+    }
+}
+
+fn quit_shell(state: &Rc<AppState>) {
+    info!("quit requested from shell UI");
+    hide_apple_menu(state);
+    close_launchpad(state);
+    close_settings(state);
+    let _ = slint::quit_event_loop();
+}
+
+fn reload_catalog(state: &AppState) -> usize {
+    let catalog = load_catalog();
+    let count = catalog.len();
+    let paths: Vec<String> = catalog.iter().map(|entry| entry.path.clone()).collect();
+    *state.catalog.borrow_mut() = catalog;
+    state.icon_cache.borrow_mut().clear();
+    let preloader = IconPreloader::new();
+    preloader.request(paths);
+    state.icon_preloader.replace(preloader);
+    state.settings.set_app_count(count as i32);
+    state.launchpad.set_app_count(count as i32);
+    count
+}
+
+// ---------------------------------------------------------------------------
+// Callback wiring
+// ---------------------------------------------------------------------------
+
 /// Connect every Slint callback to Rust behaviour. Closures hold `Weak`
 /// references so that Slint ↔ Rust ownership does not form a reference cycle.
 pub fn wire_callbacks(state: &Rc<AppState>) {
@@ -115,14 +573,15 @@ pub fn wire_callbacks(state: &Rc<AppState>) {
         state.desktop.on_desktop_clicked(move || {
             if let Some(state) = weak.upgrade() {
                 info!("desktop clicked");
-                let _ = &state;
+                hide_apple_menu(&state);
             }
         });
     }
     {
         let weak = Rc::downgrade(state);
         state.desktop.on_open_this_pc(move || {
-            if weak.upgrade().is_some() {
+            if let Some(state) = weak.upgrade() {
+                hide_apple_menu(&state);
                 log_launch(launch::open_this_pc(), "open_this_pc");
             }
         });
@@ -130,7 +589,8 @@ pub fn wire_callbacks(state: &Rc<AppState>) {
     {
         let weak = Rc::downgrade(state);
         state.desktop.on_open_recycle_bin(move || {
-            if weak.upgrade().is_some() {
+            if let Some(state) = weak.upgrade() {
+                hide_apple_menu(&state);
                 log_launch(launch::open_recycle_bin(), "open_recycle_bin");
             }
         });
@@ -142,7 +602,7 @@ pub fn wire_callbacks(state: &Rc<AppState>) {
         state.menubar.on_apple_clicked(move || {
             if let Some(state) = weak.upgrade() {
                 info!("apple menu clicked");
-                let _ = &state;
+                toggle_apple_menu(&state);
             }
         });
     }
@@ -151,7 +611,7 @@ pub fn wire_callbacks(state: &Rc<AppState>) {
         state.menubar.on_launchpad_clicked(move || {
             if let Some(state) = weak.upgrade() {
                 info!("menu bar search clicked");
-                let _ = &state;
+                toggle_launchpad(&state);
             }
         });
     }
@@ -160,15 +620,16 @@ pub fn wire_callbacks(state: &Rc<AppState>) {
         state.menubar.on_settings_clicked(move || {
             if let Some(state) = weak.upgrade() {
                 info!("control center clicked");
-                let _ = &state;
+                open_settings(&state, 0);
             }
         });
     }
     {
         let weak = Rc::downgrade(state);
         state.menubar.on_menu_item_clicked(move |title| {
-            if weak.upgrade().is_some() {
+            if let Some(state) = weak.upgrade() {
                 info!(title = %title, "menu item clicked");
+                hide_apple_menu(&state);
             }
         });
     }
@@ -179,14 +640,15 @@ pub fn wire_callbacks(state: &Rc<AppState>) {
         state.dock.on_launchpad_clicked(move || {
             if let Some(state) = weak.upgrade() {
                 info!("dock launchpad clicked");
-                let _ = &state;
+                toggle_launchpad(&state);
             }
         });
     }
     {
         let weak = Rc::downgrade(state);
         state.dock.on_finder_clicked(move || {
-            if weak.upgrade().is_some() {
+            if let Some(state) = weak.upgrade() {
+                hide_apple_menu(&state);
                 log_launch(launch::open_explorer(), "open_explorer");
             }
         });
@@ -194,7 +656,8 @@ pub fn wire_callbacks(state: &Rc<AppState>) {
     {
         let weak = Rc::downgrade(state);
         state.dock.on_browser_clicked(move || {
-            if weak.upgrade().is_some() {
+            if let Some(state) = weak.upgrade() {
+                hide_apple_menu(&state);
                 log_launch(launch::open_browser(), "open_browser");
             }
         });
@@ -202,7 +665,8 @@ pub fn wire_callbacks(state: &Rc<AppState>) {
     {
         let weak = Rc::downgrade(state);
         state.dock.on_terminal_clicked(move || {
-            if weak.upgrade().is_some() {
+            if let Some(state) = weak.upgrade() {
+                hide_apple_menu(&state);
                 log_launch(launch::open_terminal(), "open_terminal");
             }
         });
@@ -212,22 +676,200 @@ pub fn wire_callbacks(state: &Rc<AppState>) {
         state.dock.on_settings_clicked(move || {
             if let Some(state) = weak.upgrade() {
                 info!("dock settings clicked");
-                let _ = &state;
+                open_settings(&state, 0);
             }
         });
     }
     {
         let weak = Rc::downgrade(state);
         state.dock.on_trash_clicked(move || {
-            if weak.upgrade().is_some() {
+            if let Some(state) = weak.upgrade() {
+                hide_apple_menu(&state);
                 log_launch(launch::open_recycle_bin(), "open_recycle_bin");
+            }
+        });
+    }
+
+    // ---- Launchpad -------------------------------------------------------
+    {
+        let weak = Rc::downgrade(state);
+        state.launchpad.on_search_changed(move |query| {
+            if let Some(state) = weak.upgrade() {
+                let query = query.to_string();
+                state.launchpad_query.replace(query.clone());
+                rebuild_launchpad(&state, &query);
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(state);
+        state.launchpad.on_app_activated(move |path| {
+            if let Some(state) = weak.upgrade() {
+                log_launch(launch::open_shortcut(&path), "open_shortcut");
+                close_launchpad(&state);
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(state);
+        state.launchpad.on_close_requested(move || {
+            if let Some(state) = weak.upgrade() {
+                close_launchpad(&state);
+            }
+        });
+    }
+
+    // ---- Apple menu ------------------------------------------------------
+    {
+        let weak = Rc::downgrade(state);
+        state.apple_menu.on_about_clicked(move || {
+            if let Some(state) = weak.upgrade() {
+                hide_apple_menu(&state);
+                open_settings(&state, 3);
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(state);
+        state.apple_menu.on_settings_clicked(move || {
+            if let Some(state) = weak.upgrade() {
+                hide_apple_menu(&state);
+                open_settings(&state, 0);
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(state);
+        state.apple_menu.on_quit_clicked(move || {
+            if let Some(state) = weak.upgrade() {
+                quit_shell(&state);
+            }
+        });
+    }
+
+    // ---- Settings --------------------------------------------------------
+    {
+        let weak = Rc::downgrade(state);
+        state.settings.on_window_control(move |which| {
+            if let Some(state) = weak.upgrade() {
+                match which {
+                    0 => close_settings(&state),
+                    1 => {
+                        if let Some(hwnd) = state.handles.borrow().settings {
+                            window::minimize_window(hwnd);
+                        }
+                    }
+                    2 => {
+                        if let Some(hwnd) = state.handles.borrow().settings {
+                            window::toggle_maximize(hwnd);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(state);
+        state.settings.on_page_changed(move |page| {
+            if let Some(state) = weak.upgrade() {
+                info!(page, "settings page changed");
+                if page == 3 {
+                    state.settings.set_stats_text(stats_text().into());
+                    state
+                        .settings
+                        .set_app_count(state.catalog.borrow().len() as i32);
+                }
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(state);
+        state.settings.on_wallpaper_selected(move |id| {
+            if let Some(state) = weak.upgrade() {
+                let wallpaper = Wallpaper::from_id(id);
+                info!(wallpaper = wallpaper.label(), "wallpaper selected");
+                state.settings.set_wallpaper(wallpaper.id());
+                state.launchpad.set_wallpaper(wallpaper.id());
+                set_wallpaper(&state, wallpaper);
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(state);
+        state.settings.on_hide_taskbar_toggled(move |hide| {
+            if let Some(state) = weak.upgrade() {
+                info!(hide, "hide taskbar toggled");
+                state.config.borrow_mut().hide_taskbar = hide;
+                state.save_config();
+                if hide {
+                    let found = app_platform::taskbar::set_taskbar_visible(false);
+                    state.taskbar_hidden.set(found);
+                    info!(found, "native taskbar hide requested");
+                } else {
+                    app_platform::taskbar::set_taskbar_visible(true);
+                    state.taskbar_hidden.set(false);
+                    info!("native taskbar restored from settings");
+                }
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(state);
+        state.settings.on_show_desktop_icons_toggled(move |show| {
+            if let Some(state) = weak.upgrade() {
+                info!(show, "desktop icons toggled");
+                state.desktop.set_show_icons(show);
+                state.config.borrow_mut().show_desktop_icons = show;
+                state.save_config();
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(state);
+        state.settings.on_autostart_toggled(move |enabled| {
+            if let Some(state) = weak.upgrade() {
+                match autostart::set_enabled(enabled) {
+                    Ok(()) => {
+                        info!(enabled, "autostart updated");
+                        state.config.borrow_mut().autostart = enabled;
+                        state.save_config();
+                    }
+                    Err(err) => warn!(%err, "failed to update autostart"),
+                }
+                state.settings.set_autostart(autostart::is_enabled());
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(state);
+        state.settings.on_rescan_apps(move || {
+            if let Some(state) = weak.upgrade() {
+                let count = reload_catalog(&state);
+                info!(count, "app catalog rescanned");
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(state);
+        state.settings.on_repo_clicked(move || {
+            if weak.upgrade().is_some() {
+                log_launch(launch::open_url(REPO_URL), "open_repo");
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(state);
+        state.settings.on_quit_clicked(move || {
+            if let Some(state) = weak.upgrade() {
+                quit_shell(&state);
             }
         });
     }
 }
 
-/// Start the 200 ms housekeeping timer: single-instance activation, clock and
-/// running indicators. Only changed values are written back to Slint.
+/// Start the 200 ms housekeeping timer: single-instance activation, clock,
+/// running indicators and Apple-menu auto-dismiss when focus moves elsewhere.
 pub fn start_timers(state: &Rc<AppState>) {
     let timer = slint::Timer::default();
     let weak = Rc::downgrade(state);
@@ -240,13 +882,40 @@ pub fn start_timers(state: &Rc<AppState>) {
             };
             if window::take_activation_request() {
                 info!("activation requested by another instance");
+                open_launchpad(&state);
             }
             update_clock(&state, false);
             update_running_indicators(&state, false);
+            // Absorb newly extracted icons; refresh the open Launchpad grid.
+            let fresh_icons = {
+                let mut cache = state.icon_cache.borrow_mut();
+                let preloader = state.icon_preloader.borrow().clone();
+                preloader.drain(&mut cache)
+            };
+            if fresh_icons && state.launchpad_open.get() {
+                let query = state.launchpad_query.borrow().clone();
+                rebuild_launchpad(&state, &query);
+            }
+            if state.apple_open.get() {
+                let apple = state.handles.borrow().apple;
+                if let Some(apple) = apple {
+                    if window::is_visible(apple) {
+                        let fg = window::foreground_window();
+                        let menubar = state.handles.borrow().menubar;
+                        if fg.is_some() && fg != Some(apple) && fg != menubar {
+                            hide_apple_menu(&state);
+                        }
+                    }
+                }
+            }
         },
     );
     *state.timer.borrow_mut() = Some(timer);
 }
+
+// ---------------------------------------------------------------------------
+// Native chrome for the three always-on desktop windows
+// ---------------------------------------------------------------------------
 
 /// Locate the native HWNDs after the Slint event loop starts, apply Win32
 /// chrome, reserve AppBar strips and correct positions once more after winit
@@ -305,7 +974,7 @@ fn pump_chrome(state: Rc<AppState>, attempt: u32) {
     });
 }
 
-/// Position and decorate every shell window.
+/// Position and decorate the desktop, menu bar and Dock windows.
 fn apply_chrome(state: &AppState, first_pass: bool) {
     let handles = state.handles.borrow();
     let (Some(desktop), Some(menubar), Some(dock)) =
@@ -387,7 +1056,6 @@ pub fn shutdown(state: &AppState) {
 }
 
 /// Apply a wallpaper choice immediately and persist it.
-#[allow(dead_code)] // wired to Settings in the next milestone
 pub fn set_wallpaper(state: &AppState, wallpaper: Wallpaper) {
     state.desktop.set_wallpaper(wallpaper.id());
     state.config.borrow_mut().wallpaper = wallpaper;

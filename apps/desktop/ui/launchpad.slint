@@ -1,0 +1,244 @@
+// Full-screen macOS-style Launchpad: blurred-wallpaper backdrop, live search
+// field, and a six-column application grid populated from the Start Menu.
+
+import { Theme } from "theme.slint";
+import { WallpaperBackground } from "wallpaper.slint";
+import { ListView } from "std-widgets.slint";
+
+export struct LaunchTile {
+    present: bool,
+    name: string,
+    path: string,
+    initials: string,
+    accent: int,
+    has-icon: bool,
+    icon: image,
+}
+
+export struct LaunchRow {
+    t0: LaunchTile,
+    t1: LaunchTile,
+    t2: LaunchTile,
+    t3: LaunchTile,
+    t4: LaunchTile,
+    t5: LaunchTile,
+}
+
+component TileView inherits Rectangle {
+    in property <LaunchTile> tile;
+    callback activated(string);
+
+    function accent-color(index: int) -> brush {
+        if index == 0 { return #0A84FF; }
+        if index == 1 { return #30D158; }
+        if index == 2 { return #FF9F0A; }
+        if index == 3 { return #FF375F; }
+        if index == 4 { return #BF5AF2; }
+        if index == 5 { return #5AC8FA; }
+        if index == 6 { return #FFD60A; }
+        return #64D2FF;
+    }
+
+    visible: root.tile.present;
+    width: 112px;
+    height: 116px;
+    border-radius: 16px;
+    background: ta.has-hover ? #FFFFFF26 : transparent;
+
+    // App icon (real extracted .lnk icon, or a colored monogram fallback).
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 12px;
+        width: 64px;
+        height: 64px;
+        background: transparent;
+
+        if root.tile.has-icon : Image {
+            width: 100%;
+            height: 100%;
+            source: root.tile.icon;
+            image-fit: contain;
+        }
+        if !root.tile.has-icon : Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: 15px;
+            background: accent-color(root.tile.accent);
+            border-width: 1px;
+            border-color: #FFFFFF33;
+
+            Text {
+                text: root.tile.initials;
+                color: #FFFFFF;
+                font-size: 27px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    Text {
+        x: 2px;
+        y: 82px;
+        width: parent.width - 4px;
+        height: 28px;
+        text: root.tile.name;
+        color: #F5F5F7;
+        font-size: 12px;
+        horizontal-alignment: center;
+        vertical-alignment: top;
+        overflow: elide;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.activated(root.tile.path); }
+    }
+}
+
+export component LaunchpadWindow inherits Window {
+    title: "WD Launchpad";
+    no-frame: true;
+    always-on-top: true;
+    background: #0D0D12;
+    default-font-family: Theme.font;
+
+    in property <int> wallpaper: 0;
+    in property <int> app-count: 0;
+    in property <[LaunchRow]> rows;
+    in-out property <string> query;
+
+    callback search-changed(string);
+    callback app-activated(string);
+    callback close-requested();
+
+    public function focus-search() {
+        search-input.focus();
+    }
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #0D0D12;
+
+        WallpaperBackground {
+            width: 100%;
+            height: 100%;
+            variant: root.wallpaper;
+            dimmed: false;
+        }
+        // Gentle darkening so the app grid stays readable on every palette.
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #00000066;
+        }
+
+        // Clicking empty backdrop dismisses the Launchpad.
+        backdrop-ta := TouchArea {
+            clicked => { root.close-requested(); }
+        }
+
+        FocusScope {
+            width: 100%;
+            height: 100%;
+            forward-focus: search-input;
+
+            key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    root.close-requested();
+                    return accept;
+                }
+                return reject;
+            }
+
+            // Search field -------------------------------------------------
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: 56px;
+                width: 360px;
+                height: 42px;
+                border-radius: 12px;
+                background: #00000066;
+                border-width: 1px;
+                border-color: #FFFFFF4D;
+
+                Text {
+                    x: 16px;
+                    width: 20px;
+                    height: parent.height;
+                    text: "⌕";
+                    color: #D0D0D6;
+                    font-size: 18px;
+                    vertical-alignment: center;
+                }
+
+                if root.query == "" : Text {
+                    x: 40px;
+                    y: 0;
+                    width: parent.width - 56px;
+                    height: parent.height;
+                    text: "搜索应用";
+                    color: #C8C8D0;
+                    font-size: 15px;
+                    vertical-alignment: center;
+                }
+
+                search-input := TextInput {
+                    x: 40px;
+                    y: 0;
+                    width: parent.width - 56px;
+                    height: parent.height;
+                    text <=> root.query;
+                    color: #FFFFFF;
+                    font-size: 15px;
+                    vertical-alignment: center;
+                    single-line: true;
+                    edited => { root.search-changed(self.text); }
+                }
+            }
+
+            // Summary line -------------------------------------------------
+            Text {
+                x: (parent.width - self.width) / 2;
+                y: 110px;
+                width: 400px;
+                height: 20px;
+                text: root.rows.length == 0 ? "没有匹配的应用" : "共 " + root.app-count + " 个应用 · 按 Esc 返回桌面";
+                color: #B8B8C2;
+                font-size: 11px;
+                horizontal-alignment: center;
+            }
+
+            // App grid -----------------------------------------------------
+            ListView {
+                x: 0;
+                y: 146px;
+                width: parent.width;
+                height: parent.height - 242px;
+                for row in root.rows : Rectangle {
+                    width: root.width;
+                    height: 128px;
+                    background: transparent;
+
+                    HorizontalLayout {
+                        x: (parent.width - self.width) / 2;
+                        y: 0;
+                        width: 722px;
+                        height: 116px;
+                        spacing: 10px;
+                        alignment: center;
+
+                        TileView { tile: row.t0; activated(path) => { root.app-activated(path); } }
+                        TileView { tile: row.t1; activated(path) => { root.app-activated(path); } }
+                        TileView { tile: row.t2; activated(path) => { root.app-activated(path); } }
+                        TileView { tile: row.t3; activated(path) => { root.app-activated(path); } }
+                        TileView { tile: row.t4; activated(path) => { root.app-activated(path); } }
+                        TileView { tile: row.t5; activated(path) => { root.app-activated(path); } }
+                    }
+                }
+            }
+        }
+    }
+}

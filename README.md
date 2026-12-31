@@ -22,7 +22,7 @@ cargo run --release -p windows-desktop
 ```
 
 - 默认使用 Slint 软件光栅渲染；可用环境变量 `WINDOWS_DESKTOP_RENDERER=femtovg` 切换到 GPU 渲染。
-- 退出方式：点击菜单栏 Apple 图标 → “退出桌面壳”，或在“系统设置 → 系统”中退出。
+- 退出方式：点击菜单栏 Apple 图标 → “退出桌面壳”，或在“系统设置 → 通用”中退出。
 - 配置路径：`%APPDATA%\windows-desktop\shell.json`；日志：`%LOCALAPPDATA%\windows-desktop\logs\`。
 
 ## 开发环境

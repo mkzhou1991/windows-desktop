@@ -30,9 +30,9 @@ component DockItem inherits Rectangle {
         width: label-text.preferred-width + 18px;
         height: 24px;
         border-radius: 8px;
-        background: #F21C1C1E;
+        background: #1C1C1EF2;
         border-width: 1px;
-        border-color: #33FFFFFF;
+        border-color: #FFFFFF33;
         opacity: root.hovered ? 1 : 0;
         animate opacity { duration: 120ms; easing: ease-out; }
         animate y { duration: 120ms; easing: ease-out; }
@@ -117,7 +117,7 @@ export component DockWindow inherits Window {
             border-radius: 22px;
             background: @linear-gradient(180deg, #3D3D43F5 0%, #2A2A2FF5 100%);
             border-width: 1px;
-            border-color: #4DFFFFFF;
+            border-color: #FFFFFF4D;
             clip: false;
 
             HorizontalLayout {
@@ -156,7 +156,7 @@ export component DockWindow inherits Window {
                 Rectangle {
                     width: 1px;
                     height: 46px;
-                    background: #4DFFFFFF;
+                    background: #FFFFFF4D;
                 }
                 DockItem {
                     icon-kind: 4;

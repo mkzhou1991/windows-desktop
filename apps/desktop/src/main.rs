@@ -64,10 +64,18 @@ fn main() -> anyhow::Result<()> {
 
     let config_path = ShellConfig::default_path();
     let config = ShellConfig::load(&config_path);
+    let catalog = bridge::load_catalog();
+    info!(apps = catalog.len(), "start menu catalog loaded");
 
     let desktop = DesktopWindow::new().map_err(|err| anyhow::anyhow!("创建桌面层失败：{err}"))?;
     let menubar = MenuBarWindow::new().map_err(|err| anyhow::anyhow!("创建菜单栏失败：{err}"))?;
     let dock = DockWindow::new().map_err(|err| anyhow::anyhow!("创建 Dock 失败：{err}"))?;
+    let launchpad =
+        LaunchpadWindow::new().map_err(|err| anyhow::anyhow!("创建启动台失败：{err}"))?;
+    let settings =
+        SettingsWindow::new().map_err(|err| anyhow::anyhow!("创建设置窗口失败：{err}"))?;
+    let apple_menu =
+        AppleMenuWindow::new().map_err(|err| anyhow::anyhow!("创建 Apple 菜单失败：{err}"))?;
 
     let (_, _, screen_w, screen_h) = window::screen_rect();
     let scale = window::dpi_scale();
@@ -82,13 +90,28 @@ fn main() -> anyhow::Result<()> {
         .set_size(slint::LogicalSize::new(logical_w, 30.0));
     dock.window()
         .set_size(slint::LogicalSize::new(logical_w, 104.0));
+    launchpad
+        .window()
+        .set_size(slint::LogicalSize::new(logical_w, logical_h));
+    settings
+        .window()
+        .set_size(slint::LogicalSize::new(720.0, 500.0));
+    apple_menu
+        .window()
+        .set_size(slint::LogicalSize::new(236.0, 148.0));
 
     let state = Rc::new(bridge::AppState::new(
-        desktop,
-        menubar,
-        dock,
+        bridge::ShellWindows {
+            desktop,
+            menubar,
+            dock,
+            launchpad,
+            settings,
+            apple_menu,
+        },
         config,
         config_path,
+        catalog,
     ));
     bridge::init_ui(&state);
     bridge::wire_callbacks(&state);

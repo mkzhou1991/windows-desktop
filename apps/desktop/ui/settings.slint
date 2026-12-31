@@ -1,0 +1,645 @@
+// macOS-style System Settings window: sidebar navigation on the left and a
+// dark preferences pane on the right (Appearance, Desktop & Dock, General,
+// About This Mac).
+
+import { Theme } from "theme.slint";
+import { WallpaperBackground } from "wallpaper.slint";
+import { SettingsIcon } from "icons.slint";
+
+component TrafficLight inherits Rectangle {
+    in property <color> dot-color;
+    callback clicked();
+    width: 12px;
+    height: 12px;
+    border-radius: 6px;
+    background: root.dot-color;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component SidebarItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+    height: 34px;
+    border-radius: 8px;
+    background: root.active ? #0A84FF3D : (ta.has-hover ? #FFFFFF1A : transparent);
+    Text {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        text: root.label;
+        color: root.active ? #FFFFFF : #D0D0D6;
+        font-size: 13px;
+        font-weight: root.active ? 700 : 400;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ToggleSwitch inherits Rectangle {
+    in property <bool> checked: false;
+    callback toggled(bool);
+    width: 40px;
+    height: 24px;
+    border-radius: 12px;
+    background: root.checked ? #0A84FF : #48484A;
+    animate background { duration: 120ms; }
+
+    Rectangle {
+        x: root.checked ? parent.width - self.width - 2px : 2px;
+        y: 2px;
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        background: #FFFFFF;
+        animate x { duration: 120ms; easing: ease-out; }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+component ToggleRow inherits Rectangle {
+    in property <string> label;
+    in property <string> desc;
+    in property <bool> checked: false;
+    callback toggled(bool);
+    height: 62px;
+    background: transparent;
+
+    Text {
+        x: 0;
+        y: 8px;
+        width: parent.width - 64px;
+        height: 20px;
+        text: root.label;
+        color: #F5F5F7;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+    Text {
+        x: 0;
+        y: 30px;
+        width: parent.width - 64px;
+        height: 18px;
+        text: root.desc;
+        color: #9A9AA2;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ToggleSwitch {
+        x: parent.width - self.width;
+        y: 18px;
+        checked: root.checked;
+        toggled(value) => { root.toggled(value); }
+    }
+    Rectangle {
+        x: 0;
+        y: parent.height - 1px;
+        width: 100%;
+        height: 1px;
+        background: #2C2C2E;
+    }
+}
+
+component PillButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> accent: false;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 32px;
+    width: label-text.preferred-width + 30px;
+    border-radius: 8px;
+    background: root.danger ? (ta.has-hover ? #FF6B62 : #E5484D) : (root.accent ? (ta.has-hover ? #2A93FF : #0A84FF) : (ta.has-hover ? #3A3A3E : #2C2C2E));
+    border-width: 1px;
+    border-color: root.accent || root.danger ? transparent : #3A3A3E;
+
+    label-text := Text {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        text: root.label;
+        color: #FFFFFF;
+        font-size: 12px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component WallpaperCard inherits Rectangle {
+    in property <int> variant: 0;
+    in property <string> label;
+    in property <string> subtitle;
+    in property <bool> selected: false;
+    callback clicked();
+
+    width: 146px;
+    height: 130px;
+    background: transparent;
+
+    Rectangle {
+        x: 2px;
+        y: 2px;
+        width: parent.width - 4px;
+        height: 86px;
+        border-radius: 10px;
+        clip: true;
+
+        WallpaperBackground {
+            width: 100%;
+            height: 100%;
+            variant: root.variant;
+        }
+        Rectangle {
+            visible: root.selected;
+            width: 100%;
+            height: 100%;
+            border-radius: 10px;
+            border-width: 2px;
+            border-color: #0A84FF;
+            background: transparent;
+        }
+    }
+    Text {
+        x: 2px;
+        y: 94px;
+        width: parent.width - 4px;
+        height: 17px;
+        text: root.label;
+        color: #F5F5F7;
+        font-size: 12px;
+        font-weight: root.selected ? 700 : 400;
+        horizontal-alignment: center;
+    }
+    Text {
+        x: 2px;
+        y: 111px;
+        width: parent.width - 4px;
+        height: 15px;
+        text: root.subtitle;
+        color: #9A9AA2;
+        font-size: 10px;
+        horizontal-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SettingsWindow inherits Window {
+    title: "WD Settings";
+    no-frame: true;
+    always-on-top: false;
+    background: #1C1C1E;
+    default-font-family: Theme.font;
+
+    in-out property <int> page: 0;
+    in property <int> wallpaper: 0;
+    in property <bool> hide-taskbar: true;
+    in property <bool> show-desktop-icons: true;
+    in property <bool> autostart: false;
+    in property <int> app-count: 0;
+    in property <string> stats-text: "";
+    in property <string> version: "0.2.0";
+
+    callback window-control(int);
+    callback page-changed(int);
+    callback wallpaper-selected(int);
+    callback hide-taskbar-toggled(bool);
+    callback show-desktop-icons-toggled(bool);
+    callback autostart-toggled(bool);
+    callback rescan-apps();
+    callback repo-clicked();
+    callback quit-clicked();
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #1C1C1E;
+
+        // ---- Sidebar ------------------------------------------------------
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: 190px;
+            height: 100%;
+            background: #27272A;
+
+            TrafficLight { x: 16px; y: 18px; dot-color: #FF5F57; clicked => { root.window-control(0); } }
+            TrafficLight { x: 34px; y: 18px; dot-color: #FEBC2E; clicked => { root.window-control(1); } }
+            TrafficLight { x: 52px; y: 18px; dot-color: #28C840; clicked => { root.window-control(2); } }
+
+            Text {
+                x: 16px;
+                y: 46px;
+                width: parent.width - 32px;
+                height: 24px;
+                text: "系统设置";
+                color: #F5F5F7;
+                font-size: 15px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                x: 16px;
+                y: 82px;
+                width: parent.width - 32px;
+                height: 1px;
+                background: #FFFFFF33;
+            }
+
+            VerticalLayout {
+                x: 10px;
+                y: 96px;
+                width: parent.width - 20px;
+                height: 190px;
+                spacing: 4px;
+
+                SidebarItem {
+                    label: "外观";
+                    active: root.page == 0;
+                    clicked => { root.page = 0; root.page-changed(0); }
+                }
+                SidebarItem {
+                    label: "桌面与 Dock";
+                    active: root.page == 1;
+                    clicked => { root.page = 1; root.page-changed(1); }
+                }
+                SidebarItem {
+                    label: "通用";
+                    active: root.page == 2;
+                    clicked => { root.page = 2; root.page-changed(2); }
+                }
+                SidebarItem {
+                    label: "关于本机";
+                    active: root.page == 3;
+                    clicked => { root.page = 3; root.page-changed(3); }
+                }
+            }
+
+            // Sidebar footer hint
+            Text {
+                x: 16px;
+                y: parent.height - 36px;
+                width: parent.width - 32px;
+                height: 20px;
+                text: "Windows Desktop";
+                color: #6E6E76;
+                font-size: 10px;
+                vertical-alignment: center;
+            }
+        }
+
+        // ---- Detail pane --------------------------------------------------
+        Rectangle {
+            x: 190px;
+            y: 0;
+            width: parent.width - 190px;
+            height: 100%;
+            background: #1C1C1E;
+            clip: true;
+
+            // Page 0: Appearance -------------------------------------------
+            if root.page == 0 : Rectangle {
+                width: 100%;
+                height: 100%;
+                background: transparent;
+
+                Text {
+                    x: 28px;
+                    y: 28px;
+                    width: parent.width - 56px;
+                    height: 30px;
+                    text: "外观";
+                    color: #F5F5F7;
+                    font-size: 20px;
+                    font-weight: 700;
+                }
+                Text {
+                    x: 28px;
+                    y: 66px;
+                    width: parent.width - 56px;
+                    height: 20px;
+                    text: "选择桌面壁纸。启动台背景会同步使用当前壁纸，选择后立即生效并保存。";
+                    color: #9A9AA2;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+
+                HorizontalLayout {
+                    x: 28px;
+                    y: 116px;
+                    width: 478px;
+                    height: 134px;
+                    spacing: 16px;
+                    alignment: start;
+
+                    WallpaperCard {
+                        variant: 0;
+                        label: "索诺玛";
+                        subtitle: "暖橙日落";
+                        selected: root.wallpaper == 0;
+                        clicked => { root.wallpaper-selected(0); }
+                    }
+                    WallpaperCard {
+                        variant: 1;
+                        label: "蒙特雷";
+                        subtitle: "紫粉暮色";
+                        selected: root.wallpaper == 1;
+                        clicked => { root.wallpaper-selected(1); }
+                    }
+                    WallpaperCard {
+                        variant: 2;
+                        label: "大苏尔";
+                        subtitle: "深海蓝调";
+                        selected: root.wallpaper == 2;
+                        clicked => { root.wallpaper-selected(2); }
+                    }
+                }
+
+                Text {
+                    x: 28px;
+                    y: 272px;
+                    width: parent.width - 56px;
+                    height: 20px;
+                    text: "当前壁纸：" + (root.wallpaper == 0 ? "索诺玛 · 暖橙日落" : (root.wallpaper == 1 ? "蒙特雷 · 紫粉暮色" : "大苏尔 · 深海蓝调"));
+                    color: #B8B8C2;
+                    font-size: 12px;
+                }
+            }
+
+            // Page 1: Desktop & Dock ---------------------------------------
+            if root.page == 1 : Rectangle {
+                width: 100%;
+                height: 100%;
+                background: transparent;
+
+                Text {
+                    x: 28px;
+                    y: 28px;
+                    width: parent.width - 56px;
+                    height: 30px;
+                    text: "桌面与 Dock";
+                    color: #F5F5F7;
+                    font-size: 20px;
+                    font-weight: 700;
+                }
+
+                ToggleRow {
+                    x: 28px;
+                    y: 78px;
+                    width: parent.width - 56px;
+                    label: "隐藏 Windows 任务栏";
+                    desc: "由顶部菜单栏和底部 Dock 替代；退出桌面壳时自动恢复";
+                    checked: root.hide-taskbar;
+                    toggled(value) => { root.hide-taskbar-toggled(value); }
+                }
+                ToggleRow {
+                    x: 28px;
+                    y: 140px;
+                    width: parent.width - 56px;
+                    label: "在桌面上显示图标";
+                    desc: "在桌面右侧显示 Macintosh HD 与回收站";
+                    checked: root.show-desktop-icons;
+                    toggled(value) => { root.show-desktop-icons-toggled(value); }
+                }
+
+                Text {
+                    x: 28px;
+                    y: 222px;
+                    width: parent.width - 56px;
+                    height: 20px;
+                    text: "启动台应用";
+                    color: #F5F5F7;
+                    font-size: 13px;
+                    font-weight: 700;
+                }
+                Text {
+                    x: 28px;
+                    y: 246px;
+                    width: parent.width - 150px;
+                    height: 20px;
+                    text: "已从开始菜单收录 " + root.app-count + " 个应用（最多 96 个）";
+                    color: #9A9AA2;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                PillButton {
+                    x: 28px;
+                    y: 280px;
+                    label: "重新扫描应用";
+                    clicked => { root.rescan-apps(); }
+                }
+            }
+
+            // Page 2: General ----------------------------------------------
+            if root.page == 2 : Rectangle {
+                width: 100%;
+                height: 100%;
+                background: transparent;
+
+                Text {
+                    x: 28px;
+                    y: 28px;
+                    width: parent.width - 56px;
+                    height: 30px;
+                    text: "通用";
+                    color: #F5F5F7;
+                    font-size: 20px;
+                    font-weight: 700;
+                }
+
+                ToggleRow {
+                    x: 28px;
+                    y: 78px;
+                    width: parent.width - 56px;
+                    label: "开机自动启动";
+                    desc: "登录 Windows 后自动启动桌面壳（写入当前用户启动项）";
+                    checked: root.autostart;
+                    toggled(value) => { root.autostart-toggled(value); }
+                }
+
+                Text {
+                    x: 28px;
+                    y: 170px;
+                    width: parent.width - 56px;
+                    height: 20px;
+                    text: "退出桌面壳后，将自动移除 AppBar 预留区域并恢复 Windows 原生任务栏；已打开的其他应用不会被关闭。";
+                    color: #9A9AA2;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+
+                PillButton {
+                    x: 28px;
+                    y: 238px;
+                    label: "退出桌面壳";
+                    danger: true;
+                    clicked => { root.quit-clicked(); }
+                }
+            }
+
+            // Page 3: About This Mac ---------------------------------------
+            if root.page == 3 : Rectangle {
+                width: 100%;
+                height: 100%;
+                background: transparent;
+
+                Text {
+                    x: 28px;
+                    y: 28px;
+                    width: parent.width - 56px;
+                    height: 30px;
+                    text: "关于本机";
+                    color: #F5F5F7;
+                    font-size: 20px;
+                    font-weight: 700;
+                }
+
+                Rectangle {
+                    x: 28px;
+                    y: 82px;
+                    width: 64px;
+                    height: 64px;
+                    background: transparent;
+                    SettingsIcon { width: 100%; height: 100%; }
+                }
+                Text {
+                    x: 106px;
+                    y: 84px;
+                    width: parent.width - 134px;
+                    height: 28px;
+                    text: "Windows Desktop";
+                    color: #F5F5F7;
+                    font-size: 20px;
+                    font-weight: 700;
+                }
+                Text {
+                    x: 106px;
+                    y: 112px;
+                    width: parent.width - 134px;
+                    height: 18px;
+                    text: "macOS 风格的 Windows 桌面壳";
+                    color: #9A9AA2;
+                    font-size: 12px;
+                }
+                Text {
+                    x: 106px;
+                    y: 132px;
+                    width: parent.width - 134px;
+                    height: 16px;
+                    text: "版本 v" + root.version;
+                    color: #B8B8C2;
+                    font-size: 11px;
+                }
+
+                Rectangle {
+                    x: 28px;
+                    y: 170px;
+                    width: parent.width - 56px;
+                    height: 132px;
+                    border-radius: 10px;
+                    background: #27272A;
+                    border-width: 1px;
+                    border-color: #333338;
+
+                    Text {
+                        x: 16px;
+                        y: 12px;
+                        width: 110px;
+                        height: 22px;
+                        text: "处理器";
+                        color: #9A9AA2;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        x: 126px;
+                        y: 12px;
+                        width: parent.width - 142px;
+                        height: 22px;
+                        text: "纯 Rust · Slint 软件光栅渲染 · Win32 API";
+                        color: #F5F5F7;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        x: 16px;
+                        y: 52px;
+                        width: 110px;
+                        height: 22px;
+                        text: "内存占用";
+                        color: #9A9AA2;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        x: 126px;
+                        y: 52px;
+                        width: parent.width - 142px;
+                        height: 22px;
+                        text: root.stats-text;
+                        color: #F5F5F7;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        x: 16px;
+                        y: 92px;
+                        width: 110px;
+                        height: 22px;
+                        text: "源代码";
+                        color: #9A9AA2;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    repo-link := Text {
+                        x: 126px;
+                        y: 92px;
+                        width: parent.width - 142px;
+                        height: 22px;
+                        text: "github.com/mkzhou1991/windows-desktop";
+                        color: #4DA3FF;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    repo-ta := TouchArea {
+                        x: 120px;
+                        y: 88px;
+                        width: parent.width - 132px;
+                        height: 30px;
+                        mouse-cursor: pointer;
+                        clicked => { root.repo-clicked(); }
+                    }
+                }
+
+                PillButton {
+                    x: 28px;
+                    y: 322px;
+                    label: "打开 GitHub 仓库";
+                    accent: true;
+                    clicked => { root.repo-clicked(); }
+                }
+            }
+        }
+    }
+}

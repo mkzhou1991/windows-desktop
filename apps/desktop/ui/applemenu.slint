@@ -1,0 +1,110 @@
+// Apple menu popup shown under the Apple logo in the menu bar. The window uses
+// the chroma-key background so only the rounded dark card is visible.
+
+import { Theme } from "theme.slint";
+
+component MenuRow inherits Rectangle {
+    in property <string> label;
+    in property <string> shortcut;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 30px;
+    border-radius: 6px;
+    background: ta.has-hover ? #0A84FF : transparent;
+    animate background { duration: 60ms; }
+
+    Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.label;
+        color: root.danger ? #FF6961 : #F5F5F7;
+        font-size: 13px;
+        vertical-alignment: center;
+        horizontal-alignment: left;
+    }
+    Text {
+        x: parent.width - 76px;
+        width: 66px;
+        height: parent.height;
+        text: root.shortcut;
+        color: ta.has-hover ? #E0E0E8 : #9A9AA2;
+        font-size: 12px;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component MenuDivider inherits Rectangle {
+    height: 9px;
+    background: transparent;
+    Rectangle {
+        x: 10px;
+        y: 4px;
+        width: parent.width - 20px;
+        height: 1px;
+        background: #FFFFFF33;
+    }
+}
+
+export component AppleMenuWindow inherits Window {
+    title: "WD AppleMenu";
+    no-frame: true;
+    always-on-top: true;
+    background: Theme.chroma-key;
+    default-font-family: Theme.font;
+
+    callback about-clicked();
+    callback settings-clicked();
+    callback quit-clicked();
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        background: Theme.chroma-key;
+
+        Rectangle {
+            x: 6px;
+            y: 4px;
+            width: parent.width - 12px;
+            height: parent.height - 10px;
+            border-radius: 12px;
+            background: #252528F2;
+            border-width: 1px;
+            border-color: #FFFFFF40;
+            clip: true;
+
+            VerticalLayout {
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: 100%;
+                padding: 6px;
+                spacing: 0;
+
+                MenuRow {
+                    label: "关于本机";
+                    clicked => { root.about-clicked(); }
+                }
+                MenuDivider { }
+                MenuRow {
+                    label: "系统设置…";
+                    clicked => { root.settings-clicked(); }
+                }
+                MenuDivider { }
+                MenuRow {
+                    label: "退出桌面壳";
+                    danger: true;
+                    clicked => { root.quit-clicked(); }
+                }
+            }
+        }
+    }
+}
