@@ -439,29 +439,27 @@ fn dock_card_rect() -> (i32, i32, i32, i32, i32) {
     )
 }
 
-/// Clip the Dock window to the rounded glass card, unioned with the hover
-/// tooltip bubble when the pointer is over one of the icons.
-fn update_dock_region(state: &AppState, index: i32, hovered: bool) {
-    let Some(hwnd) = state.handles.borrow().dock else {
-        return;
-    };
-    let bubble = if hovered && (0..6).contains(&index) {
-        // Window-space centers of the six icon slots (card x=18 + slot center).
-        let centers = [62.0_f32, 134.0, 206.0, 278.0, 359.0, 431.0];
-        let widths = [68.0_f32, 46.0, 57.0, 46.0, 68.0, 57.0];
-        let center = centers[index as usize];
-        let width = widths[index as usize];
-        Some((
-            window::to_physical(center - width / 2.0),
-            window::to_physical(11.0),
-            window::to_physical(width),
-            window::to_physical(26.0),
-            window::to_physical(9.0),
-        ))
-    } else {
-        None
-    };
-    window::set_rounded_region(hwnd, dock_card_rect(), bubble);
+/// Rounded tooltip bubbles for all six Dock icons in physical window
+/// coordinates. They are unioned into the Dock's rounded region once at
+/// startup so hover never re-runs `SetWindowRgn` (which triggers a Win11 DWM
+/// 1px white line along the region's bottom edge and a transient white flash).
+fn dock_tooltip_bubbles() -> Vec<(i32, i32, i32, i32, i32)> {
+    // Window-space centers of the six icon slots (card x=18 + slot center).
+    let centers = [62.0_f32, 134.0, 206.0, 278.0, 359.0, 431.0];
+    let widths = [68.0_f32, 46.0, 57.0, 46.0, 68.0, 57.0];
+    centers
+        .iter()
+        .zip(widths.iter())
+        .map(|(&center, &width)| {
+            (
+                window::to_physical(center - width / 2.0),
+                window::to_physical(11.0),
+                window::to_physical(width),
+                window::to_physical(26.0),
+                window::to_physical(9.0),
+            )
+        })
+        .collect()
 }
 
 fn configure_popup(state: &Rc<AppState>, kind: PopupKind, hwnd: HWND) {
@@ -774,15 +772,6 @@ pub fn wire_callbacks(state: &Rc<AppState>) {
             }
         });
     }
-    {
-        let weak = Rc::downgrade(state);
-        state.dock.on_hover_changed(move |index, hovered| {
-            if let Some(state) = weak.upgrade() {
-                update_dock_region(&state, index, hovered);
-            }
-        });
-    }
-
     // ---- Launchpad -------------------------------------------------------
     {
         let weak = Rc::downgrade(state);
@@ -1128,7 +1117,7 @@ fn apply_chrome(state: &AppState, first_pass: bool) {
     if first_pass {
         let glass_key = window::enable_glass_key(dock);
         let blur = window::enable_blur_behind(dock);
-        window::set_rounded_region(dock, dock_card_rect(), None);
+        window::set_rounded_region(dock, dock_card_rect(), &dock_tooltip_bubbles());
         window::install_shell_hook(dock, 0, 0);
         let current_bottom = window::work_area().3;
         let dock_reserve = (current_bottom - desired_work_bottom).max(0);

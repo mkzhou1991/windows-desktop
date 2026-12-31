@@ -19,16 +19,14 @@ component DockItem inherits Rectangle {
     in property <bool> running: false;
     property <bool> hovered: ta.has-hover;
     callback clicked();
-    callback hovered-changed(bool);
 
     width: 64px;
     height: 78px;
     background: transparent;
 
-    changed hovered => { root.hovered-changed(root.hovered); }
-
     // macOS tooltip: floats above the icon, fully inside the dock window so
-    // the dynamic rounded window region can expose it above the glass card.
+    // the static rounded window region (card + every tooltip bubble) can
+    // expose it above the glass card without any runtime region update.
     Rectangle {
         x: (parent.width - self.width) / 2;
         y: root.hovered ? -22px : -10px;
@@ -107,8 +105,6 @@ export component DockWindow inherits Window {
     callback terminal-clicked();
     callback settings-clicked();
     callback trash-clicked();
-    // (item index, hovered) -> bridge updates the rounded window region.
-    callback hover-changed(int, bool);
 
     Rectangle {
         x: 0;
@@ -146,28 +142,24 @@ export component DockWindow inherits Window {
                     icon-kind: 0;
                     label: "启动台";
                     clicked => { root.launchpad-clicked(); }
-                    hovered-changed(hovered) => { root.hover-changed(0, hovered); }
                 }
                 DockItem {
                     icon-kind: 1;
                     label: "访达";
                     running: root.finder-running;
                     clicked => { root.finder-clicked(); }
-                    hovered-changed(hovered) => { root.hover-changed(1, hovered); }
                 }
                 DockItem {
                     icon-kind: 2;
                     label: "浏览器";
                     running: root.browser-running;
                     clicked => { root.browser-clicked(); }
-                    hovered-changed(hovered) => { root.hover-changed(2, hovered); }
                 }
                 DockItem {
                     icon-kind: 3;
                     label: "终端";
                     running: root.terminal-running;
                     clicked => { root.terminal-clicked(); }
-                    hovered-changed(hovered) => { root.hover-changed(3, hovered); }
                 }
                 Rectangle {
                     width: 1px;
@@ -178,13 +170,11 @@ export component DockWindow inherits Window {
                     icon-kind: 4;
                     label: "系统设置";
                     clicked => { root.settings-clicked(); }
-                    hovered-changed(hovered) => { root.hover-changed(4, hovered); }
                 }
                 DockItem {
                     icon-kind: 5;
                     label: "废纸篓";
                     clicked => { root.trash-clicked(); }
-                    hovered-changed(hovered) => { root.hover-changed(5, hovered); }
                 }
             }
         }

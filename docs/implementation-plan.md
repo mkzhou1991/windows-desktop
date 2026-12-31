@@ -89,7 +89,7 @@ windows-desktop (workspace)
 |---|---|---|---|---|
 | 桌面层 | `WD Desktop` | 全屏 `0,0,W,H` | 普通 | 壁纸 + 菜单栏/Dock 背后的毛玻璃着色纱层 + 桌面图标；位于普通应用窗口之下 |
 | 菜单栏 | `WD MenuBar` | 顶部 `0,0,W,30` | Topmost | 工具窗口，黑键透明 + `DwmEnableBlurBehindWindow` 玻璃；AppBar 预留顶部 30 逻辑 px |
-| Dock | `WD Dock` | 底部居中 `(W-493)/2, H-122, 493×122` | Topmost | 黑键透明 + `DwmEnableBlurBehindWindow` + `SetWindowRgn` 圆角卡片 `(18,30,457,86,r26)`；悬停时区域并入名称气泡 |
+| Dock | `WD Dock` | 底部居中 `(W-493)/2, H-122, 493×122` | Topmost | 黑键透明 + `DwmEnableBlurBehindWindow` + 一次性 `SetWindowRgn` 圆角区域（卡片 `(18,30,457,86,r26)` ∪ 六个固定名称气泡区域）；`WS_POPUP` 无标题栏样式 + 拦截 NC 绘制；悬停只改 Slint 绘制 |
 | 启动台 | `WD Launchpad` | 全屏 `0,0,W,H` | Topmost | 默认隐藏；不透明窗口；壁纸 + 暗角渐变 + 毛玻璃搜索胶囊 |
 | 设置 | `WD Settings` | 居中 `720×500` | 普通 | 不透明深色窗口（DWM 圆角）；石墨渐变侧栏 + 不透明详情面板；可拖动标题栏 |
 | Apple 菜单 | `WD AppleMenu` | `10, 30, 224×138` | Topmost | 默认隐藏；窗口与卡片同尺寸，黑键 + DWM 亚克力（`0xE8202028`）+ DWM 圆角 |
@@ -99,13 +99,17 @@ DPI：所有逻辑尺寸乘以当前缩放因子（`GetDpiForSystem()/96.0`，�
 ### 3.2 Win32 集成要点
 
 - **HWND 定位**：每个 Slint Window 设置唯一 `title`，启动后按进程 + 窗口标题枚举 `EnumWindows` 找到 HWND。
-- **工具窗口**：对菜单栏/Dock/桌面/启动台/弹层设置 `WS_EX_TOOLWINDOW`，不出现在任务栏和 Alt+Tab。
+- **工具窗口与原生非客户区（NC）绘制陷阱（Dock 底部白线根因）**：
+  - 对菜单栏/Dock/桌面/启动台/弹层设置 `WS_EX_TOOLWINDOW`，不出现在任务栏和 Alt+Tab。
+  - winit 对 `no-frame` 窗口**仍保留 `WS_CAPTION | WS_THICKFRAME` 等原生边框样式**，平时靠 `WM_NCCALCSIZE` 把客户区撑满来隐藏边框。但本壳的 Dock/菜单栏使用 `WS_EX_LAYERED` + 纯黑键 + 自定义 `SetWindowRgn` 区域，当点击 Dock 图标打开设置/资源管理器等其他窗口、焦点/激活状态变化时，`DefWindowProc` 会接手 `WM_NCACTIVATE`/`WM_NCPAINT` 按系统主题重绘非客户区：白色标题栏背景填满气泡凸出区域（6 个白色圆角块）、沿卡片底边直段画出 1 物理像素纯白线（`RGB(255,255,255)`），窗口标题 `WD Dock` 被区域裁剪后只剩 “Dock” 出现在第一个气泡位置。
+  - 该现象与 DWM 边框色、圆角偏好或 `DwmEnableBlurBehindWindow` 无关：实测调整 `DWMWA_BORDER_COLOR`（NONE/默认/深色/黑色）、关闭/开启 blur behind、改 `DWMWA_WINDOW_CORNER_PREFERENCE` 均无法消除。
+  - **修复**：`make_tool_window` 主动剥离 `WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX` 并补上 `WS_POPUP`，用 `SetWindowPos(..., SWP_FRAMECHANGED)` 生效；同时在 `shell_wndproc` 子类钩子中拦截 `WM_NCACTIVATE`（先再次剥离样式——winit 在激活切换时可能把旧样式写回——然后直接返回 `1`）与 `WM_NCPAINT`（直接返回 `0`），彻底禁止非客户区绘制。实测点击设置打开/关闭、悬停各图标后 Dock 区域底边纯白像素为 0、气泡保持深色 `#1C1C24`、窗口样式稳定为 `0x96000000`（`WS_POPUP`）。
 - **色键透明与毛玻璃**：需要透出桌面/背后窗口的玻璃窗口统一使用纯黑键 `enable_glass_key`（`WS_EX_LAYERED` + `SetLayeredWindowAttributes(LWA_COLORKEY = 0x000000)`），抗锯齿文字边缘与黑底混合形成不可见暗边；透明区域自动点击穿透。常规弹窗仍保留 `enable_color_key`（品红 `#FF00FE`）作为备选。
 - **DWM 背景与圆角裁剪（M7 关键结论）**：
   - `SetWindowCompositionAttribute(ACCENT_ENABLE_ACRYLICBLURBEHIND=4)` 的亚克力层填满整个窗口矩形并**无视 `SetWindowRgn`**，在 Dock 的 26px 圆角卡片外会留下矩形玻璃底板伪影；`DwmEnableBlurBehindWindow` 与 DWM 圆角偏好则遵循窗口区域。
   - **菜单栏 / Dock**：先 `SetWindowCompositionAttribute(AccentState=0)` 关闭亚克力，再 `DwmEnableBlurBehindWindow(DWM_BB_ENABLE)`，配合 `SetWindowRgn` 圆角卡片区域 → 圆角干净、桌面透出；桌面层在菜单栏与 Dock 卡片正后方绘制同位置的半透明深色渐变纱层（`desktop.slint`），提供 macOS 深色玻璃的冷调着色。
   - **Apple 菜单**：窗口尺寸精确收缩为卡片尺寸 `224×138`，使用亚克力 `0xE8202028` + `DwmSetWindowAttribute(DWMWA_WINDOW_CORNER_PREFERENCE=ROUND)`，亚克力填满整窗并被 DWM 裁成 8px 圆角 → 真正的背景模糊 + 深色着色，白色菜单文字在任意窗口上都清晰。
-  - **Dock 悬停气泡**：`dock.slint` 的 `hover-changed` 回调触发 `update_dock_region`，把卡片区域与对应图标上方的气泡圆角矩形 `RGN_OR` 合并为新的 `SetWindowRgn`，气泡区域同样可透出桌面。
+  - **Dock 悬停气泡（静态并集区域）**：启动时 `apply_chrome` 调用 `set_rounded_region(dock, dock_card_rect(), &dock_tooltip_bubbles())`，把卡片圆角矩形与 6 个图标上方所有可能的名称气泡 `(x,11,w,26,r=9)` 用 `CombineRgn(RGN_OR)` **一次性**合并成窗口区域；悬停/移出只由 Slint 在已裁剪区域内淡入淡出气泡（未悬停的气泡区域保持纯黑键 → 透明穿透），不再在悬停时调用 `SetWindowRgn`。早期排查曾怀疑动态改区域触发 DWM 白线，最终确认白线是上述 NC 绘制问题；静态并集区域仍保留，可减少 Win32 调用并让悬停路径只依赖 Slint 重绘。
 - **置顶**：Slint `always-on-top: true` + 兜底 `SetWindowPos(HWND_TOPMOST)`。
 - **隐藏任务栏**：`FindWindowW("Shell_TrayWnd")` → `ShowWindow(SW_HIDE)`；退出时 `SW_SHOW` 恢复。
 - **工作区保留（AppBar）**：菜单栏与 Dock 的 HWND 通过 `SHAppBarMessage(ABM_NEW / ABM_QUERYPOS / ABM_SETPOS)` 分别在屏幕顶/底预留；菜单栏固定 30 逻辑 px，Dock 以卡片上沿（屏幕底向上 92 逻辑 px）为目标动态计算需补充的底边高度，最大化其他应用不会被菜单栏和 Dock 遮挡；退出时 `ABM_REMOVE`。
@@ -135,7 +139,7 @@ Win32/系统 ──► app-platform ──► bridge.rs（Rust 状态 + Slint �
 - **配色**：不透明面板 `#1C1C1E`，卡片 `#2C2C2E`，分隔线 `#3A3A3C`，主文字 `#F5F5F7`，次文字 `#98989D`，强调蓝 `#0A84FF`，关闭红 `#FF5F57`，最小化黄 `#FEBC2E`，最大化绿 `#28C840`。
 - **壁纸与毛玻璃着色**：三套内置渐变方案（索诺玛 / 蒙特雷 / 大苏尔），由桌面层、启动台与设置预览共用同一 `wallpaper` 枚举。桌面层在顶部菜单栏高度、底部 Dock 卡片正后方叠加半透明深蓝渐变纱层（`#0A0A18` / `#0A0A16` 约 6%–27%），透明玻璃窗口犹如磨砂深色玻璃。
 - **顶部菜单栏**：高 30 逻辑 px，纯黑键 + DWM 模糊背景透出桌面与纱层，底部 1px 分隔线。Apple 图标为单轮廓矢量路径（右侧内凹形成咬口，不再使用不透明遮挡圆）；当前前台应用名称与菜单随窗口变化，右侧状态区（Wi‑Fi、电池、搜索、控制中心）与实时时钟贴右。所有行内元素 24px 行高、13px 字号、交叉轴居中，菜单项宽度按文字宽度 + 20px 自适应。
-- **Dock**：窗口 `493×122` 逻辑 px，卡片 `(18,30,457,86)`、圆角 `26px`；卡片内部不画硬描边、高光或分隔横线（1px 描边在深色玻璃上会形成突兀的上下两条亮线），轮廓仅由背后圆角 26px 的深色纱层与玻璃透明度差自然形成；6 个图标位等距排布（`launchpad / finder / browser / terminal / settings / trash`），图标资源为 256×256 透明 PNG（`@image-url("assets/*.png")` 编译期内嵌），常态 52px、悬停放大至 64px；悬停时在图标上方弹出不透明深色名称气泡（`#1C1C24`、圆角 9px），运行指示点为 4px 白色圆点。
+- **Dock**：窗口 `493×122` 逻辑 px，卡片 `(18,30,457,86)`、圆角 `26px`；卡片内部不画硬描边、高光或分隔横线（1px 描边在深色玻璃上会形成突兀的上下两条亮线），轮廓仅由背后圆角 26px 的深色纱层与玻璃透明度差自然形成；窗口区域启动时一次性固定为「卡片 ∪ 六个气泡」的并集，`WS_POPUP` 无标题栏样式并拦截 `WM_NCACTIVATE`/`WM_NCPAINT`，确保打开其他窗口后不会出现底部白线或白色气泡块；6 个图标位等距排布（`launchpad / finder / browser / terminal / settings / trash`），图标资源为 256×256 透明 PNG（`@image-url("assets/*.png")` 编译期内嵌），常态 52px、悬停放大至 64px；悬停时在图标上方弹出不透明深色名称气泡（`#1C1C24`、圆角 9px），运行指示点为 4px 白色圆点。
 - **Apple 菜单**：`224×138` 浮动菜单，亚克力深色磨砂 + 8px 圆角 + 1px 浅色描边 + 顶部高光；菜单行高 30px，悬停整行 `#0A84FF` 蓝底白字，危险项“退出桌面壳”为 `#FF6961`，分隔线 `#4A4A58`。
 - **启动台**：全屏壁纸背景 + 上浅下深的暗角渐变，使原有色彩更通透；顶部居中毛玻璃搜索胶囊（360×40，圆角 20，半透明白底 + 白色描边 + 矢量放大镜），下方为应用计数提示；6 列网格、磁贴 128×132、应用图标 68px、名称 12px 单行省略、悬停显示半透明高亮底。
 - **设置窗口**：左侧 190px 石墨渐变侧栏（`#2C2C36 → #1E1E26`，右侧 1px 分隔线、交通灯、标题、四个分区与选中蓝底 `#2C5590`），右侧不透明 `#1C1C1E` 详情面板（外观壁纸卡片、桌面与 Dock 开关、通用、关于本机含设置图标）；拖动标题栏移动窗口。
@@ -167,7 +171,7 @@ Win32/系统 ──► app-platform ──► bridge.rs（Rust 状态 + Slint �
 
 ### 6.2 app-platform
 
-- `window.rs`：窗口按标题查找、工具窗口/置顶/色键透明、标题栏拖动子类化、单实例激活消息转发、显示器尺寸与 DPI、居中；`enable_glass_key`（纯黑键）、`enable_color_key`（品红键）、`enable_acrylic`（DWM 亚克力，动态加载 `SetWindowCompositionAttribute`）、`enable_blur_behind`（关闭亚克力后启用 `DwmEnableBlurBehindWindow`）、`set_rounded_region`（圆角卡片 + 可选气泡合并区域）、`apply_dark_rounded`（暗色标题 + DWM 8px 圆角）；`foreground_app_info()` 读取前台窗口进程名与标题（通过 `GetForegroundWindow` + `QueryFullProcessImageNameW`，忽略本壳自身进程窗口）。
+- `window.rs`：窗口按标题查找、工具窗口/置顶/色键透明、标题栏拖动子类化、单实例激活消息转发、显示器尺寸与 DPI、居中；`enable_glass_key`（纯黑键）、`enable_color_key`（品红键）、`enable_acrylic`（DWM 亚克力，动态加载 `SetWindowCompositionAttribute`）、`enable_blur_behind`（关闭亚克力后启用 `DwmEnableBlurBehindWindow`）、`set_rounded_region`（圆角卡片与若干可选圆角矩形合并区域，Dock 用静态并集包含全部气泡）、`apply_dark_rounded`（暗色标题 + DWM 8px 圆角）；`foreground_app_info()` 读取前台窗口进程名与标题（通过 `GetForegroundWindow` + `QueryFullProcessImageNameW`，忽略本壳自身进程窗口）。
 - `appbar.rs`：AppBar 注册/移除与工作区保留。
 - `taskbar.rs`：隐藏/恢复 Windows 任务栏。
 - `launch.rs`：`ShellExecuteW` 封装与常用目标（资源管理器、回收站、终端、浏览器、设置）。
@@ -219,14 +223,14 @@ Win32/系统 ──► app-platform ──► bridge.rs（Rust 状态 + Slint �
 ### 实现备注（M7 毛玻璃视觉重构）
 
 - **写实 PNG 图标**：Dock 六枚图标改为 AI 生成 / 挑选的 macOS Big Sur–Sonoma 风格 256×256 透明 PNG（`apps/desktop/ui/assets/{launchpad,finder,browser,terminal,settings,trash}.png`，共约 460 KB），在 `dock.slint` 中通过 `@image-url("assets/xxx.png")` 编译期内嵌，零运行时 IO；常态 52px、悬停 64px，配合 `image-fit: contain`。Apple 图标改为单条矢量轮廓 path（右侧内凹咬口），修复旧版用 `Theme.menubar-bg` 实色圆做“咬口”在玻璃底上露出黑色圆斑的问题。
-- **Dock 圆角卡片与悬停气泡**：Dock 窗口 `493×122`、卡片 `(18,30,457,86,r=26)`，初始 `SetWindowRgn` 为卡片圆角矩形；卡片采用无描边设计（去掉早期 `#6C6C7C` 1px 外框与顶部 `#8E8EA0` 镜面线，避免在深色玻璃上出现上下两条生硬的亮线），轮廓由桌面层圆角纱层的明度差自然呈现。`dock.slint` 新增 `hover-changed(int,bool)` 回调，悬停时 `update_dock_region` 将卡片与气泡 `(x,11,w,26,r=9)` 用 `CombineRgn(RGN_OR)` 合并后重新 `SetWindowRgn`，实测名称气泡可超出卡片上沿正常显示，移出后恢复。
+- **Dock 圆角卡片与悬停气泡**：Dock 窗口 `493×122`、卡片 `(18,30,457,86,r=26)`；卡片采用无描边设计（去掉早期 `#6C6C7C` 1px 外框与顶部 `#8E8EA0` 镜面线，避免在深色玻璃上出现上下两条生硬的亮线），轮廓由桌面层圆角纱层的明度差自然呈现。窗口区域由 `dock_tooltip_bubbles()` 在启动时一次性构建为「卡片 ∪ 6 个气泡 `(x,11,w,26,r=9)`」的并集，`dock.slint` 不再向外回调悬停状态，悬停放大/淡入气泡完全在已裁剪窗口内由 Slint 完成。<br>**白线/白块根因与修复**：用户反馈“点开菜单工具后下方仍有白色横线”。像素级排查确认白线位于卡片底边直段（`y=1787`，814 个连续纯白 `RGB(255,255,255)` 像素），点击设置后 6 个气泡凸出区域也会被填成白色并出现标题残字 “Dock”。根因是 winit `no-frame` 窗口仍带 `WS_CAPTION | WS_THICKFRAME` 样式，焦点切换时 `DefWindowProc` 的 `WM_NCACTIVATE`/`WM_NCPAINT` 非客户区绘制把白色标题栏背景与标题文字画进了自定义区域；现已在 `make_tool_window` 中剥离全部原生边框样式并改为 `WS_POPUP`，且在 `shell_wndproc` 中拦截 `WM_NCACTIVATE`（重新剥离样式并返回 1）与 `WM_NCPAINT`（返回 0）。
 - **亚克力陷阱**：`ACCENT_ENABLE_ACRYLICBLURBEHIND` 会无视 `SetWindowRgn` 在 Dock 窗口外圈绘制矩形玻璃底板（实测截图可见 493×122 矩形伪影，移除 region + DWM 圆角仍只是整窗 8px 圆角）。因此：
   - **菜单栏 / Dock** 改为 `enable_glass_key` + `enable_blur_behind`（先 `AccentState=0`，再 `DwmEnableBlurBehindWindow`，返回 HRESULT `0=S_OK` 已修正判定为 `== 0`）+ `SetWindowRgn`。Win11 上该组合主要提供窗口级透明且遵循区域裁剪，本身几乎不产生模糊；所需的“磨砂深色”由桌面层在菜单栏和 Dock 卡片正后方绘制的半透明深蓝渐变纱层提供，因 Dock/菜单栏由 AppBar 保护区挡住普通最大化窗口，底下始终是桌面壁纸。
   - **Slint 黑键上的 alpha 限制**：软件光栅在纯黑键背景上做 alpha 混合会预乘为不透明暗色（无法再用 Slint 半透明色给玻璃加 tint，否则会遮住桌面透出），所以玻璃着色层放在桌面层而不是玻璃窗口内部。
   - **Apple 菜单**：窗口收缩为与卡片同尺寸的 `224×138`，使用 `enable_glass_key` + `enable_acrylic(0xE8202028)` + `apply_dark_rounded`（`DWMWA_WINDOW_CORNER_PREFERENCE=ROUND`）——亚克力整窗填充被 DWM 裁成 8px 圆角，实现真正背景模糊 + 深色着色，任意浅色窗口上文字都清晰可读。
 - **系统设置**：放弃透明侧栏方案（黑键+亚克力会让整个窗口散成两块浮层，浅色桌面下轮廓丢失），改为不透明深色窗口 + DWM 圆角；侧栏使用石墨竖向渐变 + 1px 分隔线，详情面板 `#1C1C1E` 保持 macOS 设置的两栏层次。
 - **启动台**：壁纸背景保留，叠加由浅到深的暗角渐变提升色彩通透感；搜索框改为 360×40 圆角 20 的毛玻璃胶囊 + 矢量放大镜；磁贴放大为 128×132、应用图标 68px、行高 144、6 列总宽 830px 居中，标签保持 12px 单行省略。
-- **验证**：debug 实机 2880×1800@200% 截图逐项确认：菜单栏玻璃与 Apple 标志无黑斑、Dock 圆角卡片无矩形底板且悬停“访达”气泡与放大正常、Apple 菜单为深色亚克力圆角面板、系统设置两栏完整、启动台 96 个应用图标与毛玻璃搜索框显示正常。`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（26 项测试）全部通过；渲染仍为软件光栅，未增加额外常驻定时器，玻璃与圆角由 DWM 合成，悬停仅在状态变化时更新窗口区域。
+- **验证**：debug 实机 2880×1800@200% 截图逐项确认：菜单栏玻璃与 Apple 标志无黑斑、Dock 圆角卡片无矩形底板且悬停“访达”气泡与放大正常、Apple 菜单为深色亚克力圆角面板、系统设置两栏完整、启动台 96 个应用图标与毛玻璃搜索框显示正常。`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（26 项测试）全部通过；渲染仍为软件光栅，未增加额外常驻定时器，玻璃与圆角由 DWM 合成。白线修复后在纯色测试背景与真实桌面上逐项复测：静置、依次悬停 6 个图标、点击设置打开/关闭设置、再悬停访达与移开鼠标，卡片底边 `y=1787` 纯白像素始终为 0、气泡背景区域无纯白块、tooltip 内部采样为 `RGB(28,28,36)`（`#1C1C24`），窗口样式稳定为 `WS_POPUP`（`0x96000000`）。
 
 ## 8. 风险与应对
 

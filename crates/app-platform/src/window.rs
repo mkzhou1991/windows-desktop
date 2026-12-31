@@ -30,10 +30,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextW,
     GetWindowThreadProcessId, IsZoomed, SetForegroundWindow, SetLayeredWindowAttributes,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, GWLP_WNDPROC, GWL_EXSTYLE,
-    HTCAPTION, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, LWA_COLORKEY, SM_CXSCREEN, SM_CYSCREEN,
-    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, WM_NCHITTEST, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    GWL_STYLE, HTCAPTION, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, LWA_COLORKEY, SM_CXSCREEN,
+    SM_CYSCREEN, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WM_NCACTIVATE, WM_NCHITTEST, WM_NCPAINT,
+    WNDPROC, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 use crate::mod_utils::wide;
@@ -262,12 +263,56 @@ pub fn send_to_bottom(hwnd: HWND) {
     }
 }
 
-/// Hide the window from the Windows taskbar and Alt+Tab switcher.
+/// Remove native caption/frame bits from a window's style so Windows treats
+/// it as a borderless `WS_POPUP` whose non-client area is empty.
+fn strip_native_frame_style(hwnd: HWND) -> bool {
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let frame_bits = WS_CAPTION
+            | WS_THICKFRAME
+            | WS_BORDER
+            | WS_DLGFRAME
+            | WS_SYSMENU
+            | WS_MINIMIZEBOX
+            | WS_MAXIMIZEBOX;
+        let borderless = (style & !frame_bits) | WS_POPUP;
+        if borderless == style {
+            return false;
+        }
+        SetWindowLongPtrW(hwnd, GWL_STYLE, borderless as isize);
+        true
+    }
+}
+
+/// Hide the window from the Windows taskbar and Alt+Tab switcher, and strip
+/// native caption/frame styles so Windows never paints a non-client area.
+///
+/// Winit keeps `WS_CAPTION | WS_THICKFRAME` on `no-frame` windows and suppresses
+/// the frame by handling `WM_NCCALCSIZE` itself. That breaks once a shell
+/// window is layered/region-clipped and another window (e.g. Settings) takes
+/// focus: DefWindowProc then handles `WM_NCACTIVATE`/`WM_NCPAINT`, filling the
+/// exposed region lobes with the white caption background, drawing the caption
+/// text (`WD Dock`) clipped into the first tooltip lobe, and adding a 1px white
+/// bottom border line. Stripping the caption/thickframe bits (and blocking the
+/// NC paint in [`shell_wndproc`]) turns the window into a true `WS_POPUP`, so
+/// no non-client paint can ever overwrite the glass.
 pub fn make_tool_window(hwnd: HWND) {
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         let ex = ex | WS_EX_TOOLWINDOW;
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+
+        if strip_native_frame_style(hwnd) {
+            let _ = SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
     }
 }
 
@@ -368,13 +413,20 @@ pub fn enable_blur_behind(hwnd: HWND) -> bool {
     unsafe { DwmEnableBlurBehindWindow(hwnd, &blur) == 0 }
 }
 
-/// Clip a borderless window to a rounded card, optionally unioned with a
-/// rounded popup bubble (all rectangles are physical window coordinates:
-/// `(x, y, width, height, corner_radius)`).
+/// Clip a borderless window to a rounded card, optionally unioned with any
+/// number of rounded extra rectangles (all tuples are physical window
+/// coordinates: `(x, y, width, height, corner_radius)`).
+///
+/// The Dock passes every possible tooltip bubble up front so its window region
+/// is set once before first paint and never changes during hover. Re-applying
+/// `SetWindowRgn` while the window is visible makes Win11's DWM paint a 1
+/// physical-pixel pure white line along the region's straight bottom edge (and
+/// briefly flash newly exposed bubble pixels white), so hover must stay a pure
+/// Slint repaint inside an already-clipped region.
 pub fn set_rounded_region(
     hwnd: HWND,
     card: (i32, i32, i32, i32, i32),
-    bubble: Option<(i32, i32, i32, i32, i32)>,
+    extras: &[(i32, i32, i32, i32, i32)],
 ) {
     let (x, y, width, height, radius) = card;
     unsafe {
@@ -383,7 +435,7 @@ pub fn set_rounded_region(
         if region.is_null() {
             return;
         }
-        if let Some((bx, by, bw, bh, br)) = bubble {
+        for &(bx, by, bw, bh, br) in extras {
             let extra = CreateRoundRectRgn(bx, by, bx + bw + 1, by + bh + 1, br * 2, br * 2);
             if !extra.is_null() {
                 CombineRgn(region, region, extra, RGN_OR);
@@ -581,6 +633,19 @@ unsafe extern "system" fn shell_wndproc(
     let activate_msg = activation_message();
     if activate_msg != 0 && msg == activate_msg {
         ACTIVATION_PENDING.store(true, Ordering::SeqCst);
+        return 0;
+    }
+
+    // Winit can restore WS_CAPTION/WS_THICKFRAME when the window's activation
+    // state changes; if DefWindowProc then handles WM_NCACTIVATE, Windows
+    // erases the window region with the white caption background and draws the
+    // caption title clipped into the Dock's tooltip lobes. Re-strip the frame
+    // bits on every activation change and suppress all non-client painting.
+    if msg == WM_NCACTIVATE {
+        strip_native_frame_style(hwnd);
+        return 1;
+    }
+    if msg == WM_NCPAINT {
         return 0;
     }
 
