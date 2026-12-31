@@ -129,7 +129,8 @@ Win32/系统 ──► app-platform ──► bridge.rs（Rust 状态 + Slint �
 - **风格**：macOS Sonoma 深色模式，圆角卡片、克制的毛玻璃质感（实色模拟）、SF 风格中文排版（Microsoft YaHei UI）。
 - **配色**：背景 `#1C1C1E`，卡片 `#2C2C2E`，分隔线 `#3A3A3C`，主文字 `#F5F5F7`，次文字 `#98989D`，强调蓝 `#0A84FF`，关闭红 `#FF5F57`，最小化黄 `#FEBC2E`，最大化绿 `#28C840`。
 - **壁纸**：三套内置渐变方案（索诺玛 / 蒙特雷 / 大苏尔），由桌面层与启动台共用同一 `wallpaper` 枚举。
-- **Dock**：底部居中圆角卡片，图标 52×52 逻辑像素，悬停放大至 62 并上浮，顶部显示名称气泡；应用运行指示为图标下方 4px 白点。
+- **顶部菜单栏**：Apple 菜单、当前前台应用名称与菜单（随前台窗口变化，例如 Chrome → “Google Chrome / 文件 编辑 查看 历史记录 收藏 窗口 帮助”，Code → “Visual Studio Code / 文件 编辑 选择 查看 转到 运行 终端 帮助”，桌面 → “访达”）、右侧状态区与实时时钟。所有行内元素统一 24px 行高、13px 字号、交叉轴居中；弹性占位将状态区推到右边缘。
+- **Dock**：底部居中圆角卡片（宽 425px = 14px 内边距×2 + 6×58px 图标位 + 8px 间距×6 + 1px 分隔线），图标 48×48 逻辑像素，悬停放大至 58 并上浮，顶部显示名称气泡（位于 Dock 窗口内部，不被裁切）；图标下方居中 4px 运行指示点。图标全部用 Slint 矢量渐变重绘（Finder 玻璃高光与表情、Safari 双色罗盘指针与刻度、Terminal 独立矢量 `>_`、System Settings 金属滑杆、废纸篓金属桶身与竖筋）。
 - **启动台**：全屏深色渐变背景；顶部搜索框；6 列应用网格，磁贴 72×72，名称单行省略；底部显示应用数量与操作提示。
 - **设置窗口**：左侧固定宽度侧栏（交通灯、搜索框装饰、四个分区），右侧内容区；拖动标题栏移动窗口。
 
@@ -153,13 +154,14 @@ Win32/系统 ──► app-platform ──► bridge.rs（Rust 状态 + Slint �
 ### 6.1 app-core
 
 - `config.rs`：`ShellConfig`、`Wallpaper`、`load/save`（原子写入）。
+- `app_menu.rs`：`profile_for_process(exe_stem, title) -> AppMenuProfile`，把前台进程映射为菜单栏显示名与菜单列表（访达、Edge/Chrome/Firefox、VS Code/Cursor/Visual Studio/JetBrains、终端、Office、微信/QQ/钉钉/飞书及默认回退）。
 - `catalog.rs`：`AppEntry`、`filter_apps(apps, query)`、过滤规则、搜索匹配、`initials()`（中文取首字、英文取首字母）。
 - `launchpad.rs`：把应用列表按 6 列切分成行（供 Slint `ListView` 使用），搜索过滤 + 行构建。
 - 单元测试覆盖配置默认值/序列化、过滤与排序、分页边界。
 
 ### 6.2 app-platform
 
-- `window.rs`：窗口按标题查找、工具窗口/置顶/色键透明、标题栏拖动子类化、单实例激活消息转发、显示器尺寸与 DPI、居中。
+- `window.rs`：窗口按标题查找、工具窗口/置顶/色键透明、标题栏拖动子类化、单实例激活消息转发、显示器尺寸与 DPI、居中；`foreground_app_info()` 读取前台窗口进程名与标题（通过 `GetForegroundWindow` + `QueryFullProcessImageNameW`，忽略本壳自身进程窗口）。
 - `appbar.rs`：AppBar 注册/移除与工作区保留。
 - `taskbar.rs`：隐藏/恢复 Windows 任务栏。
 - `launch.rs`：`ShellExecuteW` 封装与常用目标（资源管理器、回收站、终端、浏览器、设置）。
@@ -185,6 +187,7 @@ Win32/系统 ──► app-platform ──► bridge.rs（Rust 状态 + Slint �
 | M3 | 桌面层 + 菜单栏 + Dock 主界面 | `feat(shell): 实现桌面层、顶部菜单栏与 Dock` |
 | M4 | 启动台 + 系统设置 + Apple 菜单 + 完整交互 | `feat(shell): 实现启动台、系统设置与 Apple 菜单` |
 | M5 | 验证与性能报告 | `docs: 补充桌面壳性能与验证报告` |
+| M6 | 菜单栏联动前台应用 + 排版对齐 + Dock 图标与布局重做 | `feat(menubar): ...` / `style(dock): ...` / `docs: ...` |
 
 每个阶段独立提交并推送到 `origin/main`；提交前执行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。
 
@@ -198,6 +201,13 @@ Win32/系统 ──► app-platform ──► bridge.rs（Rust 状态 + Slint �
 - **启动台图标性能**：`SHGetFileInfoW` 每个快捷方式约 10–25 ms，若在打开启动台时同步加载 96 个应用会卡 2.4 s。现改为启动后在后台线程预提取 RGBA，UI 线程定时吸收并转换为 `slint::Image`，图标未就绪时先显示彩色首字磁贴；实测预加载完成后打开启动台重建模型 `elapsed_ms=0`。
 - **AppBar 工作区**：隐藏 `Shell_TrayWnd` 后其原 AppBar 预留不会释放（约 48 逻辑 px），Dock 的底部保留高度按 `当前工作区底边 - (屏幕高 - Dock 卡片上沿)` 动态计算（2880×1800@2x 实测仅需 72 物理 px），最大化窗口底边正好贴齐 Dock 卡片上沿。
 - **渲染坐标**：Slint 软件渲染下全屏 Launchpad 采用不透明窗口；Dock 与 Apple 菜单采用色键 `#FF00FE` + `WS_EX_LAYERED`；系统设置窗口使用 Win32 子类化实现顶部 52 逻辑 px（左侧 84 px 交通灯除外）可拖动。
+
+### 实现备注（M6 UI 反馈修复）
+
+- **菜单栏跟随前台应用**：`bridge.rs` 的 200 ms 定时器调用 `window::foreground_app_info()`，仅在前台进程名或窗口标题变化时更新 Slint 的 `active-app` 与 `menu-titles` 模型。前台是本壳自身的菜单栏/Dock/设置/启动台时返回 `None`，保留上一次外部应用，不会因点击 Apple 菜单或打开设置而跳回“访达”；启动时若无外部前台窗口则回退“访达”。
+- **菜单栏排版**：Apple 按钮、应用名、菜单项、状态图标、日期与时钟全部统一为 24px 行高并交叉轴居中；`MenuTitle` 宽度按文字 `preferred-width + 20px` 自适应，四字菜单（如“历史记录”）不再被 46px 固定宽度截断。外层 `HorizontalLayout` 不能写 `alignment: start`——在 Slint 中该属性会接管主轴余量分布，导致 `horizontal-stretch: 1` 的弹性占位失效、右侧状态区挤在菜单后面；移除后状态区正确贴右。
+- **Dock 图标与居中**：图标全部改为按容器比例绘制的矢量渐变图形（48px 与悬停 58px 均保持清晰与圆角一致）；卡片宽度按 `内边距 + 图标项 + 间距 + 分隔线` 精确算出 425px，布局使用 `alignment: center; cross-axis-alignment: center`，图标、运行点与左右分隔线全部严格居中；悬停名称气泡上移到 Dock 窗口内部顶端（y=4 逻辑 px），不再压住放大后的图标。
+- **验证**：Chrome 前台时菜单栏显示 “Google Chrome + 浏览器菜单” 且右侧状态区贴右；切换到 Windows 终端后 200 ms 内更新为 “终端 + 文件/编辑/查看/窗口/帮助”；新 Dock 截图确认 7 个图标位与分隔线居中对称、图标样式升级。
 
 ## 8. 风险与应对
 
