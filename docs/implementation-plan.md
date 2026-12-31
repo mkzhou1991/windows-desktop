@@ -135,7 +135,7 @@ Win32/系统 ──► app-platform ──► bridge.rs（Rust 状态 + Slint �
 - **配色**：不透明面板 `#1C1C1E`，卡片 `#2C2C2E`，分隔线 `#3A3A3C`，主文字 `#F5F5F7`，次文字 `#98989D`，强调蓝 `#0A84FF`，关闭红 `#FF5F57`，最小化黄 `#FEBC2E`，最大化绿 `#28C840`。
 - **壁纸与毛玻璃着色**：三套内置渐变方案（索诺玛 / 蒙特雷 / 大苏尔），由桌面层、启动台与设置预览共用同一 `wallpaper` 枚举。桌面层在顶部菜单栏高度、底部 Dock 卡片正后方叠加半透明深蓝渐变纱层（`#0A0A18` / `#0A0A16` 约 6%–27%），透明玻璃窗口犹如磨砂深色玻璃。
 - **顶部菜单栏**：高 30 逻辑 px，纯黑键 + DWM 模糊背景透出桌面与纱层，底部 1px 分隔线。Apple 图标为单轮廓矢量路径（右侧内凹形成咬口，不再使用不透明遮挡圆）；当前前台应用名称与菜单随窗口变化，右侧状态区（Wi‑Fi、电池、搜索、控制中心）与实时时钟贴右。所有行内元素 24px 行高、13px 字号、交叉轴居中，菜单项宽度按文字宽度 + 20px 自适应。
-- **Dock**：窗口 `493×122` 逻辑 px，卡片 `(18,30,457,86)`、圆角 `26px`，描边 `#6C6C7C` + 顶部 1px 镜面高光；6 个图标位等距排布（`launchpad / finder / browser / terminal / settings / trash`），图标资源为 256×256 透明 PNG（`@image-url("assets/*.png")` 编译期内嵌），常态 52px、悬停放大至 64px；悬停时在图标上方弹出不透明深色名称气泡（`#1C1C24`、圆角 9px），运行指示点为 4px 白色圆点。
+- **Dock**：窗口 `493×122` 逻辑 px，卡片 `(18,30,457,86)`、圆角 `26px`；卡片内部不画硬描边、高光或分隔横线（1px 描边在深色玻璃上会形成突兀的上下两条亮线），轮廓仅由背后圆角 26px 的深色纱层与玻璃透明度差自然形成；6 个图标位等距排布（`launchpad / finder / browser / terminal / settings / trash`），图标资源为 256×256 透明 PNG（`@image-url("assets/*.png")` 编译期内嵌），常态 52px、悬停放大至 64px；悬停时在图标上方弹出不透明深色名称气泡（`#1C1C24`、圆角 9px），运行指示点为 4px 白色圆点。
 - **Apple 菜单**：`224×138` 浮动菜单，亚克力深色磨砂 + 8px 圆角 + 1px 浅色描边 + 顶部高光；菜单行高 30px，悬停整行 `#0A84FF` 蓝底白字，危险项“退出桌面壳”为 `#FF6961`，分隔线 `#4A4A58`。
 - **启动台**：全屏壁纸背景 + 上浅下深的暗角渐变，使原有色彩更通透；顶部居中毛玻璃搜索胶囊（360×40，圆角 20，半透明白底 + 白色描边 + 矢量放大镜），下方为应用计数提示；6 列网格、磁贴 128×132、应用图标 68px、名称 12px 单行省略、悬停显示半透明高亮底。
 - **设置窗口**：左侧 190px 石墨渐变侧栏（`#2C2C36 → #1E1E26`，右侧 1px 分隔线、交通灯、标题、四个分区与选中蓝底 `#2C5590`），右侧不透明 `#1C1C1E` 详情面板（外观壁纸卡片、桌面与 Dock 开关、通用、关于本机含设置图标）；拖动标题栏移动窗口。
@@ -219,7 +219,7 @@ Win32/系统 ──► app-platform ──► bridge.rs（Rust 状态 + Slint �
 ### 实现备注（M7 毛玻璃视觉重构）
 
 - **写实 PNG 图标**：Dock 六枚图标改为 AI 生成 / 挑选的 macOS Big Sur–Sonoma 风格 256×256 透明 PNG（`apps/desktop/ui/assets/{launchpad,finder,browser,terminal,settings,trash}.png`，共约 460 KB），在 `dock.slint` 中通过 `@image-url("assets/xxx.png")` 编译期内嵌，零运行时 IO；常态 52px、悬停 64px，配合 `image-fit: contain`。Apple 图标改为单条矢量轮廓 path（右侧内凹咬口），修复旧版用 `Theme.menubar-bg` 实色圆做“咬口”在玻璃底上露出黑色圆斑的问题。
-- **Dock 圆角卡片与悬停气泡**：Dock 窗口 `493×122`、卡片 `(18,30,457,86,r=26)`，初始 `SetWindowRgn` 为卡片圆角矩形；`dock.slint` 新增 `hover-changed(int,bool)` 回调，悬停时 `update_dock_region` 将卡片与气泡 `(x,11,w,26,r=9)` 用 `CombineRgn(RGN_OR)` 合并后重新 `SetWindowRgn`，实测名称气泡可超出卡片上沿正常显示，移出后恢复。
+- **Dock 圆角卡片与悬停气泡**：Dock 窗口 `493×122`、卡片 `(18,30,457,86,r=26)`，初始 `SetWindowRgn` 为卡片圆角矩形；卡片采用无描边设计（去掉早期 `#6C6C7C` 1px 外框与顶部 `#8E8EA0` 镜面线，避免在深色玻璃上出现上下两条生硬的亮线），轮廓由桌面层圆角纱层的明度差自然呈现。`dock.slint` 新增 `hover-changed(int,bool)` 回调，悬停时 `update_dock_region` 将卡片与气泡 `(x,11,w,26,r=9)` 用 `CombineRgn(RGN_OR)` 合并后重新 `SetWindowRgn`，实测名称气泡可超出卡片上沿正常显示，移出后恢复。
 - **亚克力陷阱**：`ACCENT_ENABLE_ACRYLICBLURBEHIND` 会无视 `SetWindowRgn` 在 Dock 窗口外圈绘制矩形玻璃底板（实测截图可见 493×122 矩形伪影，移除 region + DWM 圆角仍只是整窗 8px 圆角）。因此：
   - **菜单栏 / Dock** 改为 `enable_glass_key` + `enable_blur_behind`（先 `AccentState=0`，再 `DwmEnableBlurBehindWindow`，返回 HRESULT `0=S_OK` 已修正判定为 `== 0`）+ `SetWindowRgn`。Win11 上该组合主要提供窗口级透明且遵循区域裁剪，本身几乎不产生模糊；所需的“磨砂深色”由桌面层在菜单栏和 Dock 卡片正后方绘制的半透明深蓝渐变纱层提供，因 Dock/菜单栏由 AppBar 保护区挡住普通最大化窗口，底下始终是桌面壁纸。
   - **Slint 黑键上的 alpha 限制**：软件光栅在纯黑键背景上做 alpha 混合会预乘为不透明暗色（无法再用 Slint 半透明色给玻璃加 tint，否则会遮住桌面透出），所以玻璃着色层放在桌面层而不是玻璃窗口内部。

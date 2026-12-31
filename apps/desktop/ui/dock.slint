@@ -117,8 +117,11 @@ export component DockWindow inherits Window {
         height: 100%;
         background: transparent;
 
-        // Glass card: background stays transparent so the acrylic blur shows
-        // through; only opaque specular edges are painted on top.
+        // Glass card: background stays transparent so the blurred desktop and
+        // its dark vibrancy veil show through. No hard outline or specular
+        // stroke: on a dark glass panel a 1px rim reads as two awkward
+        // horizontal lines at the top and bottom, so the silhouette is defined
+        // purely by the rounded tint veil behind the window instead.
         Rectangle {
             x: 18px;
             y: 30px;
@@ -126,20 +129,7 @@ export component DockWindow inherits Window {
             height: 86px;
             border-radius: 26px;
             background: transparent;
-            border-width: 1px;
-            border-color: #6C6C7C;
             clip: false;
-
-            // Specular top edge just inside the rim (opaque, no alpha blending
-            // against the black key).
-            Rectangle {
-                x: 16px;
-                y: 1px;
-                width: parent.width - 32px;
-                height: 1px;
-                border-radius: 9999px;
-                background: #8E8EA0;
-            }
 
             HorizontalLayout {
                 x: 0;
